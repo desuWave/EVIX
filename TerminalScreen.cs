@@ -36,6 +36,34 @@ internal sealed class TerminalScreen
 
     private bool wrapPending;
 
+    public bool AutoWrap { get; private set; } = true;
+
+    private int scrollTop;
+    private int scrollBottom = -1;
+
+    private int Bottom =>
+        scrollBottom < 0 ? Rows - 1 : scrollBottom;
+
+    private Cell[]? primaryCells;
+
+    private int primaryRow;
+    private int primaryColumn;
+
+    private int primarySavedRow;
+    private int primarySavedColumn;
+
+    private int primaryTop;
+    private int primaryBottom;
+
+    private short primaryForeground;
+    private short primaryBackground;
+    private byte primaryAttributes;
+
+    private bool primaryWrapPending;
+
+    public bool AlternateScreen =>
+        primaryCells is not null;
+
     private int state;
 
     private char pendingSurrogate;
@@ -72,15 +100,10 @@ internal sealed class TerminalScreen
         }
     }
 
-    public void Resize(int rows, int columns)
+    private Cell[] ResizeCells(
+        Cell[] source, int rows, int columns)
     {
-        ValidateSize(rows, columns);
-
-        if (rows == Rows && columns == Columns)
-            return;
-
-        Cell[] replacement =
-            new Cell[rows * columns];
+        Cell[] replacement = new Cell[rows * columns];
 
         Array.Fill(replacement, Blank);
 
@@ -90,21 +113,50 @@ internal sealed class TerminalScreen
         for (int row = 0; row < copyRows; row++)
         {
             Array.Copy(
-                cells, row * Columns,
+                source, row * Columns,
                 replacement, row * columns,
                 copyColumns);
         }
 
+        return replacement;
+    }
+
+    public void Resize(int rows, int columns)
+    {
+        ValidateSize(rows, columns);
+
+        if (rows == Rows && columns == Columns)
+            return;
+
+        Cell[] replacement =
+            ResizeCells(cells, rows, columns);
+
+        Cell[]? resizedPrimary = primaryCells is null
+            ? null
+            : ResizeCells(primaryCells, rows, columns);
+
         cells = replacement;
+        primaryCells = resizedPrimary;
 
         Rows = rows;
         Columns = columns;
 
-        savedRow = Math.Clamp(
-            savedRow, 0, Rows - 1);
+        scrollTop = primaryTop = 0;
+        scrollBottom = primaryBottom = -1;
 
-        savedColumn = Math.Clamp(
-            savedColumn, 0, Columns - 1);
+        savedRow = Math.Clamp(savedRow, 0, Rows - 1);
+        savedColumn = Math.Clamp(savedColumn, 0, Columns - 1);
+
+        primaryRow = Math.Clamp(primaryRow, 0, Rows - 1);
+        primaryColumn = Math.Clamp(primaryColumn, 0, Columns - 1);
+
+        primarySavedRow = Math.Clamp(
+            primarySavedRow, 0, Rows - 1);
+
+        primarySavedColumn = Math.Clamp(
+            primarySavedColumn, 0, Columns - 1);
+
+        primaryWrapPending = false;
 
         Move(Row, Column);
     }
@@ -174,6 +226,66 @@ internal sealed class TerminalScreen
             ? rune : Rune.ReplacementChar);
     }
 
+    private void SwitchAlternate(bool enabled)
+    {
+        if (enabled == AlternateScreen)
+            return;
+
+        if (enabled)
+        {
+            Cell[] alternate = new Cell[cells.Length];
+
+            Array.Fill(alternate, Blank);
+
+            primaryCells = cells;
+
+            primaryRow = Row;
+            primaryColumn = Column;
+
+            primarySavedRow = savedRow;
+            primarySavedColumn = savedColumn;
+
+            primaryTop = scrollTop;
+            primaryBottom = scrollBottom;
+
+            primaryForeground = foreground;
+            primaryBackground = background;
+            primaryAttributes = attributes;
+
+            primaryWrapPending = wrapPending;
+
+            cells = alternate;
+
+            scrollTop = 0;
+            scrollBottom = -1;
+
+            savedRow = savedColumn = 0;
+
+            Move(0, 0);
+        }
+        else
+        {
+            cells = primaryCells!;
+
+            primaryCells = null;
+
+            scrollTop = primaryTop;
+            scrollBottom = primaryBottom;
+
+            savedRow = primarySavedRow;
+            savedColumn = primarySavedColumn;
+
+            foreground = primaryForeground;
+            background = primaryBackground;
+            attributes = primaryAttributes;
+
+            Move(primaryRow, primaryColumn);
+
+            wrapPending = primaryWrapPending &&
+                AutoWrap && Column == Columns - 1;
+        }
+    }
+
     private void Move(int row, int column)
     {
         Row = Math.Clamp(row, 0, Rows - 1);
@@ -185,39 +297,58 @@ internal sealed class TerminalScreen
     {
         wrapPending = false;
 
-        if (Row < Rows - 1)
+        if (Row != Bottom)
         {
-            Row++;
+            Row = Math.Min(Row + 1, Rows - 1);
             return;
         }
 
-        Array.Copy(
-            cells, Columns,
-            cells, 0,
-            cells.Length - Columns);
-
-        Array.Fill(
-            cells, Blank,
-            cells.Length - Columns,
-            Columns);
+        ScrollRegion(1);
     }
 
     private void ReverseIndex()
     {
         wrapPending = false;
 
-        if (Row > 0)
+        if (Row != scrollTop)
         {
-            Row--;
+            Row = Math.Max(Row - 1, 0);
             return;
         }
 
-        Array.Copy(
-            cells, 0,
-            cells, Columns,
-            cells.Length - Columns);
+        ScrollRegion(-1);
+    }
 
-        Array.Fill(cells, Blank, 0, Columns);
+    private void ScrollRegion(int direction)
+    {
+        int start = scrollTop * Columns;
+
+        int height = Bottom - scrollTop + 1;
+
+        int length = (height - 1) * Columns;
+
+        if (direction > 0)
+        {
+            Array.Copy(
+                cells, start + Columns,
+                cells, start, length);
+
+            Array.Fill(
+                cells, Blank,
+                Bottom * Columns,
+                Columns);
+        }
+        else
+        {
+            Array.Copy(
+                cells, start,
+                cells, start + Columns,
+                length);
+
+            Array.Fill(
+                cells, Blank,
+                start, Columns);
+        }
     }
 
     private void Put(Rune rune)
@@ -236,7 +367,7 @@ internal sealed class TerminalScreen
                 attributes);
 
         if (Column == Columns - 1)
-            wrapPending = true;
+            wrapPending = AutoWrap;
         else
             Column++;
     }
@@ -452,6 +583,17 @@ internal sealed class TerminalScreen
                     if (mode == 1)
                         ApplicationCursor = enabled;
 
+                    if (mode == 7)
+                    {
+                        AutoWrap = enabled;
+
+                        if (!enabled)
+                            wrapPending = false;
+                    }
+
+                    if (mode == 1049)
+                        SwitchAlternate(enabled);
+
                     if (mode == 25)
                         CursorVisible = enabled;
                 }
@@ -500,6 +642,23 @@ internal sealed class TerminalScreen
             case 'f':
                 Move(n - 1, Value(1) - 1);
                 break;
+
+            case 'r':
+            {
+                int top = Value(0) - 1;
+                int bottom = Value(1, Rows) - 1;
+
+                if (top >= 0 &&
+                    bottom < Rows &&
+                    top < bottom)
+                {
+                    scrollTop = top;
+                    scrollBottom = bottom;
+                    Move(0, 0);
+                }
+
+                break;
+            }
 
             case 'J':
                 EraseDisplay(values[0]);
@@ -677,10 +836,25 @@ internal sealed class TerminalScreen
         }
     }
 
+    private void ResetExtendedState()
+    {
+        if (AlternateScreen)
+            SwitchAlternate(false);
+
+        AutoWrap = true;
+
+        scrollTop = 0;
+        scrollBottom = -1;
+
+        wrapPending = false;
+    }
+
     private void Reset()
     {
         foreground = background = -1;
         attributes = 0;
+        ResetExtendedState();
+
         CursorVisible = true;
         ApplicationCursor = false;
         ApplicationKeypad = false;
@@ -855,6 +1029,109 @@ internal sealed class TerminalScreen
             wrap.Line(1) == "E   ",
             "deferred line wrapping");
 
+        TerminalScreen alternate = new(3, 10);
+
+        alternate.Feed("\u001b[31mPRIMARY");
+        alternate.Feed("\u001b[?1049h");
+
+        Require(
+            alternate.AlternateScreen &&
+            alternate.Line(0).Trim().Length == 0,
+            "alternate screen entry");
+
+        alternate.Feed("\u001b[32mSECONDARY");
+
+        alternate.Feed("\u001b[?1049h");
+
+        Require(
+            alternate.Line(0).StartsWith("SECONDARY"),
+            "repeated alternate screen entry");
+
+        alternate.Resize(4, 12);
+
+        Require(
+            alternate.Line(0).StartsWith("SECONDARY"),
+            "alternate screen resize");
+
+        alternate.Feed("\u001b[?1049l");
+
+        Require(
+            !alternate.AlternateScreen &&
+            alternate.Line(0).StartsWith("PRIMARY") &&
+            alternate.Rows == 4 &&
+            alternate.Columns == 12 &&
+            alternate.Row == 0 &&
+            alternate.Column == 7,
+            "primary screen restoration");
+
+        alternate.Feed("X");
+
+        Require(
+            alternate.At(0, 7).Foreground == 1,
+            "primary rendition restoration");
+
+        alternate.Feed("\u001b[?1049h");
+        alternate.Feed("TEMP");
+        alternate.Feed("\u001bc");
+
+        Require(
+            !alternate.AlternateScreen &&
+            alternate.Line(0).Trim().Length == 0 &&
+            alternate.AutoWrap,
+            "reset from alternate screen");
+
+        TerminalScreen region = new(4, 4);
+
+        region.Feed("TOP!\r\nAAAA\r\nBBBB\r\nEND!");
+
+        region.Feed("\u001b[2;3r");
+        region.Feed("\u001b[3;1H\n");
+
+        Require(
+            region.Line(0) == "TOP!" &&
+            region.Line(1) == "BBBB" &&
+            region.Line(2) == "    " &&
+            region.Line(3) == "END!",
+            "restricted upward scrolling");
+
+        region.Feed("\u001b[2;1H\u001bM");
+
+        Require(
+            region.Line(0) == "TOP!" &&
+            region.Line(1) == "    " &&
+            region.Line(2) == "BBBB" &&
+            region.Line(3) == "END!",
+            "restricted reverse index");
+
+        region.Feed("\u001b[r");
+        region.Feed("\u001b[4;1H\n");
+
+        Require(
+            region.Line(0) == "    " &&
+            region.Line(1) == "BBBB" &&
+            region.Line(2) == "END!" &&
+            region.Line(3) == "    ",
+            "full scrolling region restoration");
+
+        TerminalScreen noWrap = new(2, 4);
+
+        noWrap.Feed("\u001b[?7lABCDE");
+
+        Require(
+            !noWrap.AutoWrap &&
+            noWrap.Line(0) == "ABCE" &&
+            noWrap.Line(1) == "    ",
+            "disabled automatic wrapping");
+
+        noWrap.Feed("\u001b[?7hFG");
+
+        Require(
+            noWrap.AutoWrap &&
+            noWrap.Line(0) == "ABCF" &&
+            noWrap.Line(1) == "G   ",
+            "enabled automatic wrapping");
+
+        output.WriteLine("EXTENDED_SCREEN_REGRESSION=PASS");
         output.WriteLine("SCREEN_REGRESSION=PASS");
 
         return 0;

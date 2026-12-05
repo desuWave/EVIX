@@ -884,7 +884,9 @@ internal sealed class Terminal : IDisposable
                     $"{screen.Column + 1} " +
                     $"VISIBLE={screen.CursorVisible} " +
                     $"APP_CURSOR={screen.ApplicationCursor} " +
-                    $"APP_KEYPAD={screen.ApplicationKeypad}");
+                    $"APP_KEYPAD={screen.ApplicationKeypad} " +
+                    $"ALTERNATE={screen.AlternateScreen} " +
+                    $"AUTOWRAP={screen.AutoWrap}");
 
                 for (int row = 0;
                      row < screen.Rows; row++)
