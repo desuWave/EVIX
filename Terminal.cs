@@ -684,6 +684,430 @@ internal sealed class Terminal : IDisposable
         }
     }
 
+    private const int SessionLimit = 8;
+    private const int OutputLimit = 65536;
+
+    private static readonly Dictionary<int, Session>
+        sessions = new();
+
+    private static int nextSession = 1;
+
+    private sealed class Session : IDisposable
+    {
+        public readonly int Id;
+        public readonly Terminal Pty;
+
+        public readonly System.Diagnostics.Process Child;
+
+        private readonly Thread reader;
+        private readonly object gate = new();
+
+        private readonly byte[] queue =
+            new byte[OutputLimit];
+
+        private int head;
+        private int count;
+        private long dropped;
+
+        private volatile bool stopping;
+        private string? readerError;
+
+        public Session(int id, string[] command)
+        {
+            Id = id;
+            Pty = new Terminal();
+
+            System.Diagnostics.Process? child = null;
+
+            try
+            {
+                Pty.Resize(24, 80);
+
+                System.Diagnostics.ProcessStartInfo start = new()
+                {
+                    FileName = Path.Combine(
+                        AppContext.BaseDirectory,
+                        "evix-pty"),
+                    UseShellExecute = false
+                };
+
+                start.ArgumentList.Add(Pty.SlavePath);
+
+                foreach (string argument in command)
+                    start.ArgumentList.Add(argument);
+
+                child = System.Diagnostics.Process.Start(start)
+                    ?? throw new InvalidOperationException(
+                        "Cannot create terminal process.");
+
+                Child = child;
+
+                reader = new Thread(ReceiveOutput)
+                {
+                    IsBackground = true,
+                    Name = $"EVIX-PTY-{id}"
+                };
+
+                reader.Start();
+            }
+            catch
+            {
+                if (child is not null)
+                {
+                    try
+                    {
+                        if (!child.HasExited)
+                            child.Kill();
+
+                        child.WaitForExit();
+                    }
+                    finally
+                    {
+                        child.Dispose();
+                        Pty.Dispose();
+                    }
+                }
+                else
+                {
+                    Pty.Dispose();
+                }
+
+                throw;
+            }
+        }
+
+        private void ReceiveOutput()
+        {
+            byte[] buffer = new byte[4096];
+
+            int fd = Descriptor(Pty.master);
+
+            try
+            {
+                while (!stopping)
+                {
+                    PollDescriptor descriptor = new()
+                    {
+                        Fd = fd,
+                        Events = POLLIN
+                    };
+
+                    int ready = poll(
+                        ref descriptor, 1, 50);
+
+                    if (ready < 0 &&
+                        Marshal.GetLastPInvokeError() == 4)
+                    {
+                        continue;
+                    }
+
+                    Check(ready, "session poll");
+
+                    if (ready > 0 &&
+                        (descriptor.Returned & POLLIN) != 0)
+                    {
+                        int received = ReadBytes(
+                            fd, buffer);
+
+                        if (received == 0)
+                            break;
+
+                        lock (gate)
+                        {
+                            for (int i = 0;
+                                 i < received; i++)
+                            {
+                                if (count == queue.Length)
+                                {
+                                    head =
+                                        (head + 1) %
+                                        queue.Length;
+
+                                    count--;
+                                    dropped++;
+                                }
+
+                                queue[
+                                    (head + count) %
+                                    queue.Length] = buffer[i];
+
+                                count++;
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    if (Child.HasExited)
+                        break;
+
+                    if (ready > 0)
+                        throw new IOException(
+                            "Unexpected session PTY event.");
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (gate)
+                    readerError = ex.Message;
+            }
+        }
+
+        public void SendLine(string value)
+        {
+            if (Child.HasExited)
+                throw new InvalidOperationException(
+                    "Terminal process has exited.");
+
+            byte[] data = Encoding.UTF8.GetBytes(
+                value + "\n");
+
+            if (data.Length > 1024)
+                throw new ArgumentException(
+                    "Input exceeds 1024 bytes.");
+
+            Pty.Master.Write(data);
+            Pty.Master.Flush();
+        }
+
+        public void ReadOutput(TextWriter output)
+        {
+            byte[] result;
+            long lost;
+            string? error;
+
+            lock (gate)
+            {
+                result = new byte[count];
+
+                for (int i = 0; i < count; i++)
+                {
+                    result[i] = queue[
+                        (head + i) % queue.Length];
+                }
+
+                head = 0;
+                count = 0;
+
+                lost = dropped;
+                dropped = 0;
+                error = readerError;
+            }
+
+            output.WriteLine(
+                $"SESSION={Id} BYTES={result.Length} " +
+                $"DROPPED={lost}");
+
+            output.WriteLine(
+                $"DATA={Convert.ToBase64String(result)}");
+
+            if (error is not null)
+                throw new IOException(error);
+        }
+
+        public void Describe(TextWriter output)
+        {
+            var size = Pty.Size();
+
+            string state = Child.HasExited
+                ? $"EXITED CODE={Child.ExitCode}"
+                : "RUNNING";
+
+            output.WriteLine(
+                $"SESSION={Id} PID={Child.Id} {state} " +
+                $"SIZE={size.Rows}x{size.Columns}");
+        }
+
+        public int Wait(int milliseconds)
+        {
+            long deadline =
+                Environment.TickCount64 + milliseconds;
+
+            if (!Child.WaitForExit(milliseconds))
+                return 124;
+
+            int remaining = (int)Math.Max(
+                0, deadline - Environment.TickCount64);
+
+            if (!reader.Join(remaining))
+                return 124;
+
+            lock (gate)
+            {
+                if (readerError is not null)
+                    throw new IOException(readerError);
+            }
+
+            return Child.ExitCode;
+        }
+
+        public void Dispose()
+        {
+            stopping = true;
+
+            try
+            {
+                if (!Child.HasExited)
+                {
+                    try
+                    {
+                        Child.Kill();
+                    }
+                    catch (InvalidOperationException)
+                        when (Child.HasExited)
+                    {
+                    }
+                }
+
+                Child.WaitForExit();
+            }
+            finally
+            {
+                reader.Join();
+                Child.Dispose();
+                Pty.Dispose();
+            }
+        }
+    }
+
+    public static bool IsSessionCommand(string name)
+    {
+        return name is "tsnew" or "tslist" or
+            "tssend" or "tsread" or "tsresize" or
+            "tswait" or "tsclose";
+    }
+
+    private static Session FindSession(string[] args)
+    {
+        if (args.Length < 2 ||
+            !int.TryParse(args[1], out int id) ||
+            !sessions.TryGetValue(id, out Session? session))
+        {
+            throw new ArgumentException(
+                "Expected a valid EVIX Session ID.");
+        }
+
+        return session;
+    }
+
+    public static int SessionCommand(
+        string[] args, TextWriter output)
+    {
+        switch (args[0])
+        {
+            case "tsnew":
+            {
+                if (sessions.Count >= SessionLimit)
+                    throw new InvalidOperationException(
+                        "Terminal session limit reached.");
+
+                if (nextSession == int.MaxValue)
+                    throw new InvalidOperationException(
+                        "Session ID space exhausted.");
+
+                string[] command = args.Length > 1
+                    ? args.Skip(1).ToArray()
+                    : new[] { "/system/bin/sh", "-i" };
+
+                int id = nextSession++;
+
+                Session session = new(id, command);
+
+                sessions.Add(id, session);
+
+                session.Describe(output);
+
+                return 0;
+            }
+
+            case "tslist":
+                foreach (Session session in sessions.Values)
+                    session.Describe(output);
+
+                return 0;
+
+            case "tssend":
+                if (args.Length != 3)
+                    throw new ArgumentException(
+                        "Usage: tssend ID TEXT");
+
+                FindSession(args).SendLine(args[2]);
+
+                return 0;
+
+            case "tsread":
+                FindSession(args).ReadOutput(output);
+
+                return 0;
+
+            case "tsresize":
+                if (args.Length != 4 ||
+                    !ushort.TryParse(args[2], out ushort rows) ||
+                    !ushort.TryParse(args[3], out ushort columns))
+                {
+                    throw new ArgumentException(
+                        "Usage: tsresize ID ROWS COLUMNS");
+                }
+
+                FindSession(args).Pty.Resize(rows, columns);
+
+                return 0;
+
+            case "tswait":
+            {
+                int milliseconds = 10000;
+
+                if (args.Length > 3 ||
+                    (args.Length == 3 &&
+                     !int.TryParse(
+                         args[2], out milliseconds)) ||
+                    milliseconds < 0 ||
+                    milliseconds > 60000)
+                {
+                    throw new ArgumentException(
+                        "Usage: tswait ID [0..60000 ms]");
+                }
+
+                return FindSession(args).Wait(milliseconds);
+            }
+
+            case "tsclose":
+            {
+                Session session = FindSession(args);
+
+                sessions.Remove(session.Id);
+
+                session.Dispose();
+
+                output.WriteLine(
+                    $"SESSION_CLOSED={session.Id}");
+
+                return 0;
+            }
+
+            default:
+                return 127;
+        }
+    }
+
+    public static void CloseSessions()
+    {
+        foreach (Session session in sessions.Values)
+        {
+            try
+            {
+                session.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(
+                    $"EVIX session {session.Id}: {ex.Message}");
+            }
+        }
+
+        sessions.Clear();
+    }
+
     public void Dispose()
     {
         Slave.Dispose();

@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.8";
+    private const string Version = "0.0.9";
     private static int status;
     private static bool exiting;
 
@@ -35,7 +35,14 @@ internal static class CommandEngine
         }
         finally
         {
-            ProcessJobs.CloseSession();
+            try
+            {
+                Terminal.CloseSessions();
+            }
+            finally
+            {
+                ProcessJobs.CloseSession();
+            }
         }
     }
 
@@ -561,7 +568,8 @@ internal static class CommandEngine
             string name = stage.Arguments[0];
 
             if (name is "cd" or "export" or "unset" or "exit"
-                || ProcessJobs.IsCommand(name))
+                || ProcessJobs.IsCommand(name)
+                || Terminal.IsSessionCommand(name))
             {
                 throw new FormatException(
                     "State-changing command inside pipeline.");
@@ -845,10 +853,21 @@ internal static class CommandEngine
                     output.WriteLine(
                         "help version info pwd cd ls cat echo " +
                         "mkdir touch run export unset env true " +
-                        "false exit spawn jobs poll wait kill reap pty ptyrun terminal");
+                        "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
+                        "tsnew tslist tssend tsread tsresize tswait tsclose");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
+
+                case "tsnew":
+                case "tslist":
+                case "tssend":
+                case "tsread":
+                case "tsresize":
+                case "tswait":
+                case "tsclose":
+                    return Terminal.SessionCommand(
+                        args, output);
 
                 case "terminal":
                     return Terminal.Interactive(args);
