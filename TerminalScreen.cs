@@ -8,7 +8,9 @@ internal sealed class TerminalScreen
         Rune Symbol,
         int Foreground,
         int Background,
-        byte Attributes);
+        byte Attributes,
+        byte Width = 1,
+        string? Combining = null);
 
     private Cell[] cells;
     private readonly Decoder decoder =
@@ -120,6 +122,34 @@ internal sealed class TerminalScreen
                 copyColumns);
         }
 
+        for (int row = 0; row < rows; row++)
+        {
+            int start = row * columns;
+
+            for (int column = 0;
+                 column < columns; column++)
+            {
+                int index = start + column;
+
+                if (replacement[index].Width == 2)
+                {
+                    if (column + 1 >= columns ||
+                        replacement[index + 1].Width != 0)
+                    {
+                        replacement[index] = Blank;
+                    }
+                    else
+                    {
+                        column++;
+                    }
+                }
+                else if (replacement[index].Width == 0)
+                {
+                    replacement[index] = Blank;
+                }
+            }
+        }
+
         return replacement;
     }
 
@@ -173,8 +203,15 @@ internal sealed class TerminalScreen
         for (int column = 0;
              column < Columns; column++)
         {
-            text.Append(
-                At(row, column).Symbol.ToString());
+            Cell cell = At(row, column);
+
+            if (cell.Width == 0)
+                continue;
+
+            text.Append(cell.Symbol.ToString());
+
+            if (cell.Combining is not null)
+                text.Append(cell.Combining);
         }
 
         return text.ToString();
@@ -353,25 +390,209 @@ internal sealed class TerminalScreen
         }
     }
 
+    public static int DisplayWidth(Rune rune)
+    {
+        int value = rune.Value;
+
+        var category = Rune.GetUnicodeCategory(rune);
+
+        if (category ==
+                System.Globalization.UnicodeCategory.NonSpacingMark ||
+            category ==
+                System.Globalization.UnicodeCategory.EnclosingMark ||
+            category ==
+                System.Globalization.UnicodeCategory.Format ||
+            category ==
+                System.Globalization.UnicodeCategory.Control)
+        {
+            return 0;
+        }
+
+        if (value is >= 0x1100 and <= 0x115f ||
+            value is 0x2329 or 0x232a ||
+            value is >= 0x2e80 and <= 0xa4cf &&
+                value != 0x303f ||
+            value is >= 0xac00 and <= 0xd7a3 ||
+            value is >= 0xf900 and <= 0xfaff ||
+            value is >= 0xfe10 and <= 0xfe19 ||
+            value is >= 0xfe30 and <= 0xfe6f ||
+            value is >= 0xff01 and <= 0xff60 ||
+            value is >= 0xffe0 and <= 0xffe6 ||
+            value is >= 0x1f300 and <= 0x1faff ||
+            value is >= 0x20000 and <= 0x3fffd)
+        {
+            return 2;
+        }
+
+        return 1;
+    }
+
+    private void ClearGlyph(int row, int column)
+    {
+        int index = row * Columns + column;
+
+        Cell cell = cells[index];
+
+        if (cell.Width == 0 &&
+            column > 0 &&
+            cells[index - 1].Width == 2)
+        {
+            cells[index - 1] = Blank;
+        }
+
+        if (cell.Width == 2 &&
+            column + 1 < Columns &&
+            cells[index + 1].Width == 0)
+        {
+            cells[index + 1] = Blank;
+        }
+
+        cells[index] = Blank;
+    }
+
+    private void AppendCombining(Rune rune)
+    {
+        int column = wrapPending
+            ? Column : Column - 1;
+
+        if (column < 0)
+            return;
+
+        int index = Row * Columns + column;
+
+        if (cells[index].Width == 0 &&
+            column > 0)
+        {
+            index--;
+        }
+
+        Cell cell = cells[index];
+
+        if (cell.Width == 0)
+            return;
+
+        string combining = cell.Combining ?? "";
+
+        // Bound pathological combining sequences.
+        if (combining.Length + rune.Utf16SequenceLength > 32)
+            return;
+
+        cells[index] = cell with
+        {
+            Combining = combining + rune.ToString()
+        };
+    }
+
+    private void RepairRow(int row)
+    {
+        int start = row * Columns;
+
+        for (int column = 0;
+             column < Columns; column++)
+        {
+            int index = start + column;
+
+            Cell cell = cells[index];
+
+            if (cell.Width == 2)
+            {
+                if (column + 1 >= Columns ||
+                    cells[index + 1].Width != 0)
+                {
+                    cells[index] = Blank;
+                }
+                else
+                {
+                    column++;
+                }
+            }
+            else if (cell.Width == 0)
+            {
+                cells[index] = Blank;
+            }
+        }
+    }
+
+    private void RepairScreen()
+    {
+        for (int row = 0; row < Rows; row++)
+            RepairRow(row);
+    }
+
     private void Put(Rune rune)
     {
+        int width = DisplayWidth(rune);
+
+        if (width == 0)
+        {
+            AppendCombining(rune);
+            return;
+        }
+
+        if (width == 2 && Columns == 1)
+        {
+            rune = Rune.ReplacementChar;
+            width = 1;
+        }
+
         if (wrapPending)
         {
             Column = 0;
             NewLine();
         }
 
-        cells[Row * Columns + Column] =
-            new Cell(
-                rune,
+        if (width == 2 &&
+            Column == Columns - 1)
+        {
+            if (AutoWrap)
+            {
+                ClearGlyph(Row, Column);
+                Column = 0;
+                NewLine();
+            }
+            else
+            {
+                rune = Rune.ReplacementChar;
+                width = 1;
+            }
+        }
+
+        ClearGlyph(Row, Column);
+
+        if (width == 2)
+            ClearGlyph(Row, Column + 1);
+
+        int index = Row * Columns + Column;
+
+        cells[index] = new Cell(
+            rune,
+            foreground,
+            background,
+            attributes,
+            (byte)width);
+
+        if (width == 2)
+        {
+            cells[index + 1] = new Cell(
+                new Rune(' '),
                 foreground,
                 background,
-                attributes);
+                attributes,
+                0);
+        }
 
-        if (Column == Columns - 1)
+        int next = Column + width;
+
+        if (next >= Columns)
+        {
+            Column = Columns - 1;
             wrapPending = AutoWrap;
+        }
         else
-            Column++;
+        {
+            Column = next;
+            wrapPending = false;
+        }
     }
 
     private void Consume(Rune rune)
@@ -492,6 +713,12 @@ internal sealed class TerminalScreen
             {
                 state = 0;
                 ExecuteCsi((char)value);
+
+                if (value is '@' or 'P' or 'X' or 'K')
+                    RepairRow(Row);
+
+                if (value == 'J')
+                    RepairScreen();
                 parameters.Clear();
             }
             else if (value >= 0x20 &&
@@ -1596,6 +1823,143 @@ internal sealed class TerminalScreen
             "unknown key rejection");
 
         output.WriteLine("KEYBOARD_REGRESSION=PASS");
+        TerminalScreen unicode = new(3, 10);
+
+        unicode.Feed("A日本B");
+
+        Require(
+            unicode.At(0, 0).Width == 1 &&
+            unicode.At(0, 1).Width == 2 &&
+            unicode.At(0, 2).Width == 0 &&
+            unicode.At(0, 3).Width == 2 &&
+            unicode.At(0, 4).Width == 0 &&
+            unicode.At(0, 5).Symbol.Value == 'B' &&
+            unicode.Column == 6,
+            "Japanese wide-cell placement");
+
+        Require(
+            unicode.Line(0).StartsWith("A日本B"),
+            "wide-cell text reconstruction");
+
+        TerminalScreen multilingual = new(3, 16);
+
+        multilingual.Feed("Ева中文한글");
+
+        Require(
+            multilingual.Column == 11 &&
+            multilingual.Line(0).StartsWith("Ева中文한글"),
+            "Cyrillic Chinese and Korean widths");
+
+        TerminalScreen combining = new(2, 8);
+
+        combining.Feed("e");
+
+        byte[] accents =
+            Encoding.UTF8.GetBytes("\u0301\u0308");
+
+        foreach (byte value in accents)
+            combining.Feed(new byte[] { value });
+
+        Require(
+            combining.Column == 1 &&
+            combining.At(0, 0).Combining ==
+                "\u0301\u0308",
+            "fragmented combining characters");
+
+        combining.Feed("X");
+
+        Require(
+            combining.At(0, 1).Symbol.Value == 'X' &&
+            combining.Line(0).StartsWith(
+                "e\u0301\u0308X"),
+            "combining text reconstruction");
+
+        TerminalScreen wideWrap = new(2, 4);
+
+        wideWrap.Feed("ABC日");
+
+        Require(
+            wideWrap.Line(0) == "ABC " &&
+            wideWrap.At(1, 0).Symbol.Value == 0x65e5 &&
+            wideWrap.At(1, 0).Width == 2 &&
+            wideWrap.At(1, 1).Width == 0 &&
+            wideWrap.Row == 1 &&
+            wideWrap.Column == 2,
+            "wide glyph wrapping");
+
+        TerminalScreen overwrite = new(2, 8);
+
+        overwrite.Feed("日本");
+        overwrite.Feed("\u001b[1;2HX");
+
+        Require(
+            overwrite.At(0, 0).Symbol.Value == ' ' &&
+            overwrite.At(0, 1).Symbol.Value == 'X' &&
+            overwrite.At(0, 2).Width == 2 &&
+            overwrite.At(0, 3).Width == 0,
+            "wide glyph overwrite repair");
+
+        TerminalScreen cropped = new(2, 4);
+
+        cropped.Feed("A日");
+        cropped.Resize(2, 2);
+
+        Require(
+            cropped.At(0, 0).Symbol.Value == 'A' &&
+            cropped.At(0, 1).Symbol.Value == ' ' &&
+            cropped.At(0, 1).Width == 1,
+            "wide glyph clipping on resize");
+
+        TerminalScreen erased = new(2, 8);
+
+        erased.Feed("日本");
+        erased.Feed("\u001b[1;2H\u001b[X");
+
+        Require(
+            erased.At(0, 0).Width == 1 &&
+            erased.At(0, 0).Symbol.Value == ' ' &&
+            erased.At(0, 1).Width == 1 &&
+            erased.At(0, 2).Width == 2,
+            "wide glyph repair after erase");
+
+        TerminalScreen supplementary = new(2, 8);
+
+        supplementary.Feed("\U0001f600X");
+
+        Require(
+            supplementary.At(0, 0).Symbol.Value == 0x1f600 &&
+            supplementary.At(0, 0).Width == 2 &&
+            supplementary.At(0, 1).Width == 0 &&
+            supplementary.At(0, 2).Symbol.Value == 'X',
+            "supplementary Unicode scalar");
+
+        TerminalScreen unicodeAlternate = new(2, 8);
+
+        unicodeAlternate.Feed("日本e\u0301");
+        unicodeAlternate.Feed("\u001b[?1049hTEMP");
+        unicodeAlternate.Resize(3, 10);
+        unicodeAlternate.Feed("\u001b[?1049l");
+
+        Require(
+            unicodeAlternate.At(0, 0).Width == 2 &&
+            unicodeAlternate.At(0, 1).Width == 0 &&
+            unicodeAlternate.At(0, 4).Combining ==
+                "\u0301",
+            "Unicode alternate screen preservation");
+
+        TerminalScreen boundedCombining = new(2, 8);
+
+        boundedCombining.Feed("A");
+
+        for (int i = 0; i < 128; i++)
+            boundedCombining.Feed("\u0301");
+
+        Require(
+            boundedCombining.At(0, 0).Combining?.Length == 32 &&
+            boundedCombining.Column == 1,
+            "bounded combining storage");
+
+        output.WriteLine("UNICODE_SCREEN_REGRESSION=PASS");
         output.WriteLine("SCREEN_REGRESSION=PASS");
 
         return 0;

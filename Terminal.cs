@@ -926,6 +926,20 @@ internal sealed class Terminal : IDisposable
                     $"FG={cell.Foreground} " +
                     $"BG={cell.Background} " +
                     $"ATTR={cell.Attributes}");
+
+                if (cell.Width != 1 ||
+                    cell.Combining is not null)
+                {
+                    string combining =
+                        Convert.ToBase64String(
+                            Encoding.UTF8.GetBytes(
+                                cell.Combining ?? ""));
+
+                    output.WriteLine(
+                        $"GLYPH={Id}:{row},{column} " +
+                        $"WIDTH={cell.Width} " +
+                        $"COMBINING={combining}");
+                }
             }
         }
 
