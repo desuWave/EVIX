@@ -454,6 +454,236 @@ internal sealed class Terminal : IDisposable
             output);
     }
 
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int tcgetattr(
+        int fd, [Out] byte[] attributes);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int tcsetattr(
+        int fd, int action, byte[] attributes);
+
+    [DllImport("libc.so")]
+    private static extern void cfmakeraw(
+        [In, Out] byte[] attributes);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern nint read(
+        int fd, [Out] byte[] buffer, nuint count);
+
+    private static bool ReadReady(int fd, int timeout)
+    {
+        PollDescriptor descriptor = new()
+        {
+            Fd = fd,
+            Events = POLLIN
+        };
+
+        int result = poll(
+            ref descriptor, 1, timeout);
+
+        if (result < 0 &&
+            Marshal.GetLastPInvokeError() == 4)
+        {
+            return false;
+        }
+
+        Check(result, "poll");
+
+        return result > 0 &&
+            (descriptor.Returned & POLLIN) != 0;
+    }
+
+    private static int ReadBytes(
+        int fd, byte[] buffer)
+    {
+        while (true)
+        {
+            nint count = read(
+                fd, buffer, (nuint)buffer.Length);
+
+            if (count >= 0)
+                return (int)count;
+
+            if (Marshal.GetLastPInvokeError() == 4)
+                continue;
+
+            throw Error("terminal read");
+        }
+    }
+
+    private void SynchronizeSize()
+    {
+        WindowSize size = new();
+
+        if (ioctl(0, TIOCGWINSZ, ref size) < 0 ||
+            size.Rows == 0 ||
+            size.Columns == 0)
+        {
+            return;
+        }
+
+        if (Size() != (size.Rows, size.Columns))
+            Resize(size.Rows, size.Columns);
+    }
+
+    public static int Interactive(string[] args)
+    {
+        if (isatty(0) != 1 || isatty(1) != 1)
+        {
+            throw new InvalidOperationException(
+                "Interactive terminal requires a TTY.");
+        }
+
+        string[] command = args.Length > 1
+            ? args.Skip(1).ToArray()
+            : new[] { "/system/bin/sh", "-i" };
+
+        using Terminal terminal = new();
+
+        terminal.Resize(24, 80);
+        terminal.SynchronizeSize();
+
+        return terminal.InteractiveSession(command);
+    }
+
+    private int InteractiveSession(string[] command)
+    {
+        byte[] saved = new byte[256];
+
+        Check(
+            tcgetattr(0, saved),
+            "tcgetattr");
+
+        byte[] raw = (byte[])saved.Clone();
+
+        cfmakeraw(raw);
+
+        string launcher = Path.Combine(
+            AppContext.BaseDirectory,
+            "evix-pty");
+
+        System.Diagnostics.ProcessStartInfo start = new()
+        {
+            FileName = launcher,
+            UseShellExecute = false
+        };
+
+        start.ArgumentList.Add(SlavePath);
+
+        foreach (string argument in command)
+            start.ArgumentList.Add(argument);
+
+        Check(
+            tcsetattr(0, 0, raw),
+            "tcsetattr raw");
+
+        try
+        {
+            using System.Diagnostics.Process process =
+                System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException(
+                    "Cannot start interactive process.");
+
+            try
+            {
+                int masterFd = Descriptor(master);
+
+                byte[] buffer = new byte[4096];
+
+                Stream screen =
+                    Console.OpenStandardOutput();
+
+                bool inputOpen = true;
+
+                long nextResize = 0;
+
+                while (true)
+                {
+                    bool received = false;
+
+                    if (ReadReady(masterFd, 20))
+                    {
+                        int count = ReadBytes(
+                            masterFd, buffer);
+
+                        if (count > 0)
+                        {
+                            screen.Write(
+                                buffer, 0, count);
+
+                            screen.Flush();
+                            received = true;
+                        }
+                    }
+
+                    if (process.HasExited)
+                    {
+                        if (received)
+                            continue;
+
+                        break;
+                    }
+
+                    if (inputOpen && ReadReady(0, 0))
+                    {
+                        int count = ReadBytes(0, buffer);
+
+                        if (count == 0)
+                        {
+                            inputOpen = false;
+                            Master.WriteByte(4);
+                            Master.Flush();
+                        }
+                        else
+                        {
+                            Master.Write(
+                                buffer, 0, count);
+
+                            Master.Flush();
+                        }
+                    }
+
+                    long now = Environment.TickCount64;
+
+                    if (now >= nextResize)
+                    {
+                        SynchronizeSize();
+                        nextResize = now + 250;
+                    }
+                }
+
+                process.WaitForExit();
+
+                return process.ExitCode;
+            }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                    process.WaitForExit();
+                }
+            }
+        }
+        finally
+        {
+            int restored;
+
+            do
+            {
+                restored = tcsetattr(0, 0, saved);
+            }
+            while (restored < 0 &&
+                   Marshal.GetLastPInvokeError() == 4);
+
+            if (restored < 0)
+            {
+                Console.Error.WriteLine(
+                    "EVIX: cannot restore terminal; run stty sane");
+            }
+        }
+    }
+
     public void Dispose()
     {
         Slave.Dispose();

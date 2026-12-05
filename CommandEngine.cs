@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.7";
+    private const string Version = "0.0.8";
     private static int status;
     private static bool exiting;
 
@@ -541,6 +541,18 @@ internal static class CommandEngine
                 stage.Append))
             .ToArray();
 
+        foreach (PreparedStage stage in stages)
+        {
+            if (stage.Arguments[0] == "terminal" &&
+                (stages.Length != 1 ||
+                 stage.Input is not null ||
+                 stage.Output is not null))
+            {
+                throw new FormatException(
+                    "Interactive terminal cannot use pipelines or redirection.");
+            }
+        }
+
         if (stages.Length == 1)
             return ExecuteStage(stages[0], null, null);
 
@@ -833,10 +845,13 @@ internal static class CommandEngine
                     output.WriteLine(
                         "help version info pwd cd ls cat echo " +
                         "mkdir touch run export unset env true " +
-                        "false exit spawn jobs poll wait kill reap pty ptyrun");
+                        "false exit spawn jobs poll wait kill reap pty ptyrun terminal");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
+
+                case "terminal":
+                    return Terminal.Interactive(args);
 
                 case "ptyrun":
                     return Terminal.Run(args, output);
