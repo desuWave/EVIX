@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.6";
+    private const string Version = "0.0.7";
     private static int status;
     private static bool exiting;
 
@@ -833,10 +833,13 @@ internal static class CommandEngine
                     output.WriteLine(
                         "help version info pwd cd ls cat echo " +
                         "mkdir touch run export unset env true " +
-                        "false exit spawn jobs poll wait kill reap pty");
+                        "false exit spawn jobs poll wait kill reap pty ptyrun");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
+
+                case "ptyrun":
+                    return Terminal.Run(args, output);
 
                 case "pty":
                     return Terminal.Probe(output);

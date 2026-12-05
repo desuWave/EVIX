@@ -11,4 +11,10 @@
     <DebugSymbols>false</DebugSymbols>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
+  <Target Name="BuildPtyLauncher"
+          AfterTargets="Build"
+          Inputs="$(MSBuildProjectDirectory)/pty-launch.c"
+          Outputs="$(TargetDir)evix-pty">
+    <Exec Command="clang -Os -Wall -Wextra -Werror -s &quot;$(MSBuildProjectDirectory)/pty-launch.c&quot; -o &quot;$(TargetDir)evix-pty&quot;" />
+  </Target>
 </Project>
