@@ -4,3 +4,4 @@ obj/
 test/*
 !test/scenario.evix
 !test/process.evix
+!test/pipeline.sh

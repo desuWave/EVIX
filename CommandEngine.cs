@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.4";
+    private const string Version = "0.0.5";
     private static int status;
     private static bool exiting;
 
@@ -341,89 +341,304 @@ internal static class CommandEngine
         }
     }
 
+    private sealed class BytePipe
+    {
+        private readonly byte[] buffer = new byte[65536];
+
+        private readonly object gate = new();
+
+        private int head;
+        private int tail;
+        private int count;
+
+        private bool readerClosed;
+        private bool writerClosed;
+
+        public Stream Reader { get; }
+        public Stream Writer { get; }
+
+        public BytePipe()
+        {
+            Reader = new Endpoint(this, true);
+            Writer = new Endpoint(this, false);
+        }
+
+        private int Read(Span<byte> destination)
+        {
+            if (destination.Length == 0)
+                return 0;
+
+            lock (gate)
+            {
+                while (count == 0 &&
+                       !writerClosed &&
+                       !readerClosed)
+                {
+                    Monitor.Wait(gate);
+                }
+
+                if (readerClosed || count == 0)
+                    return 0;
+
+                int size = Math.Min(
+                    destination.Length,
+                    Math.Min(count, buffer.Length - head));
+
+                buffer.AsSpan(head, size)
+                    .CopyTo(destination);
+
+                head = (head + size) % buffer.Length;
+                count -= size;
+
+                Monitor.PulseAll(gate);
+
+                return size;
+            }
+        }
+
+        private void Write(ReadOnlySpan<byte> source)
+        {
+            lock (gate)
+            {
+                while (!source.IsEmpty)
+                {
+                    while (count == buffer.Length &&
+                           !readerClosed &&
+                           !writerClosed)
+                    {
+                        Monitor.Wait(gate);
+                    }
+
+                    if (readerClosed || writerClosed)
+                        throw new IOException(
+                            "EVIX pipe closed.");
+
+                    int size = Math.Min(
+                        source.Length,
+                        Math.Min(
+                            buffer.Length - count,
+                            buffer.Length - tail));
+
+                    source[..size]
+                        .CopyTo(buffer.AsSpan(tail, size));
+
+                    tail = (tail + size) % buffer.Length;
+                    count += size;
+
+                    source = source[size..];
+
+                    Monitor.PulseAll(gate);
+                }
+            }
+        }
+
+        private void Close(bool reader)
+        {
+            lock (gate)
+            {
+                if (reader)
+                    readerClosed = true;
+                else
+                    writerClosed = true;
+
+                Monitor.PulseAll(gate);
+            }
+        }
+
+        private sealed class Endpoint : Stream
+        {
+            private readonly BytePipe pipe;
+            private readonly bool reader;
+
+            public Endpoint(BytePipe pipe, bool reader)
+            {
+                this.pipe = pipe;
+                this.reader = reader;
+            }
+
+            public override bool CanRead => reader;
+
+            public override bool CanWrite => !reader;
+
+            public override bool CanSeek => false;
+
+            public override long Length =>
+                throw new NotSupportedException();
+
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override int Read(
+                byte[] buffer, int offset, int count)
+            {
+                return Read(buffer.AsSpan(offset, count));
+            }
+
+            public override int Read(Span<byte> buffer)
+            {
+                if (!reader)
+                    throw new NotSupportedException();
+
+                return pipe.Read(buffer);
+            }
+
+            public override void Write(
+                byte[] buffer, int offset, int count)
+            {
+                Write(buffer.AsSpan(offset, count));
+            }
+
+            public override void Write(
+                ReadOnlySpan<byte> buffer)
+            {
+                if (reader)
+                    throw new NotSupportedException();
+
+                pipe.Write(buffer);
+            }
+
+            public override void Flush() { }
+
+            public override long Seek(
+                long offset, SeekOrigin origin)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new NotSupportedException();
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                    pipe.Close(reader);
+
+                base.Dispose(disposing);
+            }
+        }
+    }
+
+    private sealed record PreparedStage(
+        string[] Arguments,
+        string? Input,
+        string? Output,
+        bool Append);
+
     private static int ExecuteJob(Job job)
     {
-        foreach (Stage stage in job.Stages)
-        {
-            string name = Expand(stage.Words[0]);
+        PreparedStage[] stages = job.Stages
+            .Select(stage => new PreparedStage(
+                stage.Words.Select(Expand).ToArray(),
+                stage.Input is null
+                    ? null : Expand(stage.Input),
+                stage.Output is null
+                    ? null : Expand(stage.Output),
+                stage.Append))
+            .ToArray();
 
-            if (job.Stages.Count > 1 &&
-                (name is "cd" or "export" or "unset" or "exit"
-                    || ProcessJobs.IsCommand(name)))
+        if (stages.Length == 1)
+            return ExecuteStage(stages[0], null, null);
+
+        foreach (PreparedStage stage in stages)
+        {
+            string name = stage.Arguments[0];
+
+            if (name is "cd" or "export" or "unset" or "exit"
+                || ProcessJobs.IsCommand(name))
             {
                 throw new FormatException(
                     "State-changing command inside pipeline.");
             }
         }
 
-        MemoryStream? pipe = null;
-        int result = 0;
+        BytePipe[] pipes = Enumerable
+            .Range(0, stages.Length - 1)
+            .Select(_ => new BytePipe())
+            .ToArray();
 
+        Task<int>[] tasks = new Task<int>[stages.Length];
+
+        for (int i = 0; i < stages.Length; i++)
+        {
+            int index = i;
+
+            Stream? input = index == 0
+                ? null : pipes[index - 1].Reader;
+
+            Stream? output = index == stages.Length - 1
+                ? null : pipes[index].Writer;
+
+            tasks[index] = Task.Factory.StartNew(
+                () => ExecuteStage(
+                    stages[index], input, output),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+        }
+
+        Task.WaitAll(tasks);
+
+        return tasks[^1].Result;
+    }
+
+    private static int ExecuteStage(
+        PreparedStage stage,
+        Stream? pipeInput,
+        Stream? pipeOutput)
+    {
         try
         {
-            for (int i = 0; i < job.Stages.Count; i++)
-            {
-                Stage stage = job.Stages[i];
+            if (stage.Input is not null)
+                pipeInput?.Dispose();
 
-                string[] args = stage.Words
-                    .Select(Expand).ToArray();
+            if (stage.Output is not null)
+                pipeOutput?.Dispose();
 
-                bool piped = i + 1 < job.Stages.Count;
+            using FileStream? fileInput =
+                stage.Input is null
+                    ? null
+                    : File.OpenRead(stage.Input);
 
-                using FileStream? fileInput =
-                    stage.Input is null
-                        ? null
-                        : File.OpenRead(Expand(stage.Input));
+            using FileStream? fileOutput =
+                stage.Output is null
+                    ? null
+                    : File.Open(
+                        stage.Output,
+                        stage.Append
+                            ? FileMode.Append
+                            : FileMode.Create,
+                        FileAccess.Write);
 
-                Stream? input = fileInput ?? (Stream?)pipe;
+            Stream? input = fileInput ?? pipeInput;
 
-                using FileStream? fileOutput =
-                    stage.Output is null
-                        ? null
-                        : File.Open(
-                            Expand(stage.Output),
-                            stage.Append
-                                ? FileMode.Append
-                                : FileMode.Create,
-                            FileAccess.Write);
+            Stream output =
+                (Stream?)fileOutput ??
+                pipeOutput ??
+                Console.OpenStandardOutput();
 
-                MemoryStream? next = piped
-                    ? new MemoryStream()
-                    : null;
+            int result = ExecuteBinary(
+                stage.Arguments, input, output);
 
-                try
-                {
-                    Stream output =
-                        (Stream?)fileOutput ??
-                        (Stream?)next ??
-                        Console.OpenStandardOutput();
-
-                    result = ExecuteBinary(
-                        args, input, output);
-
-                    output.Flush();
-
-                    if (next is not null)
-                        next.Position = 0;
-                }
-                catch
-                {
-                    next?.Dispose();
-                    throw;
-                }
-
-                pipe?.Dispose();
-                pipe = next;
-
-                if (exiting)
-                    break;
-            }
+            output.Flush();
 
             return result;
         }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(
+                $"EVIX: {ex.Message}");
+
+            return 1;
+        }
         finally
         {
-            pipe?.Dispose();
+            pipeInput?.Dispose();
+            pipeOutput?.Dispose();
         }
     }
 
@@ -499,43 +714,90 @@ internal static class CommandEngine
 
         Task write = input is null
             ? Task.CompletedTask
-            : FeedBinary(
-                input,
-                process.StandardInput.BaseStream);
+            : Task.Run(() =>
+                FeedBinary(
+                    input,
+                    process.StandardInput.BaseStream));
 
-        Task read = process.StandardOutput
-            .BaseStream.CopyToAsync(output);
+        Task read = Task.Run(() =>
+            process.StandardOutput.BaseStream
+                .CopyTo(output));
+
+        Task exited = process.WaitForExitAsync();
 
         try
         {
-            Task.WhenAll(write, read)
-                .GetAwaiter().GetResult();
+            List<Task> pending = new()
+            {
+                write, read, exited
+            };
 
-            process.WaitForExit();
+            while (pending.Count > 0)
+            {
+                Task finished = Task.WhenAny(pending)
+                    .GetAwaiter().GetResult();
+
+                pending.Remove(finished);
+
+                finished.GetAwaiter().GetResult();
+
+                if (ReferenceEquals(finished, exited))
+                    input?.Dispose();
+            }
 
             return process.ExitCode;
         }
         catch
         {
+            input?.Dispose();
+
             if (!process.HasExited)
                 process.Kill();
 
             process.WaitForExit();
+
+            try
+            {
+                Task.WhenAll(write, read)
+                    .GetAwaiter().GetResult();
+            }
+            catch
+            {
+            }
+
             throw;
         }
     }
 
-    private static async Task FeedBinary(
+    private static void FeedBinary(
         Stream source, Stream destination)
     {
+        byte[] buffer = new byte[16384];
+
         try
         {
-            await source.CopyToAsync(destination);
-            await destination.FlushAsync();
+            while (true)
+            {
+                int count = source.Read(
+                    buffer, 0, buffer.Length);
+
+                if (count == 0)
+                    break;
+
+                try
+                {
+                    destination.Write(buffer, 0, count);
+                    destination.Flush();
+                }
+                catch (IOException)
+                {
+                    break;
+                }
+            }
         }
-        catch (IOException)
+        catch (ObjectDisposedException)
         {
-            // Consumer may close stdin early.
+            // Process exited while stdin was being read.
         }
         finally
         {
