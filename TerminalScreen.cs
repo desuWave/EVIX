@@ -10,14 +10,14 @@ internal sealed class TerminalScreen
         short Background,
         byte Attributes);
 
-    private readonly Cell[] cells;
+    private Cell[] cells;
     private readonly Decoder decoder =
         Encoding.UTF8.GetDecoder();
 
     private readonly StringBuilder parameters = new();
 
-    public int Rows { get; }
-    public int Columns { get; }
+    public int Rows { get; private set; }
+    public int Columns { get; private set; }
 
     public int Row { get; private set; }
     public int Column { get; private set; }
@@ -59,6 +59,54 @@ internal sealed class TerminalScreen
         cells = new Cell[rows * columns];
 
         Array.Fill(cells, Blank);
+    }
+
+    public static void ValidateSize(
+        int rows, int columns)
+    {
+        if (rows < 1 || rows > 256 ||
+            columns < 1 || columns > 512)
+        {
+            throw new ArgumentOutOfRangeException(
+                "Invalid screen dimensions.");
+        }
+    }
+
+    public void Resize(int rows, int columns)
+    {
+        ValidateSize(rows, columns);
+
+        if (rows == Rows && columns == Columns)
+            return;
+
+        Cell[] replacement =
+            new Cell[rows * columns];
+
+        Array.Fill(replacement, Blank);
+
+        int copyRows = Math.Min(Rows, rows);
+        int copyColumns = Math.Min(Columns, columns);
+
+        for (int row = 0; row < copyRows; row++)
+        {
+            Array.Copy(
+                cells, row * Columns,
+                replacement, row * columns,
+                copyColumns);
+        }
+
+        cells = replacement;
+
+        Rows = rows;
+        Columns = columns;
+
+        savedRow = Math.Clamp(
+            savedRow, 0, Rows - 1);
+
+        savedColumn = Math.Clamp(
+            savedColumn, 0, Columns - 1);
+
+        Move(Row, Column);
     }
 
     public Cell At(int row, int column) =>

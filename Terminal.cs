@@ -699,6 +699,9 @@ internal sealed class Terminal : IDisposable
 
         public readonly System.Diagnostics.Process Child;
 
+        private readonly TerminalScreen screen =
+            new(24, 80);
+
         private readonly Thread reader;
         private readonly object gate = new();
 
@@ -814,6 +817,9 @@ internal sealed class Terminal : IDisposable
 
                         lock (gate)
                         {
+                            screen.Feed(
+                                buffer.AsSpan(0, received));
+
                             for (int i = 0;
                                  i < received; i++)
                             {
@@ -850,6 +856,70 @@ internal sealed class Terminal : IDisposable
             {
                 lock (gate)
                     readerError = ex.Message;
+            }
+        }
+
+        public void ResizeScreen(
+            ushort rows, ushort columns)
+        {
+            TerminalScreen.ValidateSize(
+                rows, columns);
+
+            lock (gate)
+            {
+                Pty.Resize(rows, columns);
+                screen.Resize(rows, columns);
+            }
+        }
+
+        public void ScreenSnapshot(TextWriter output)
+        {
+            lock (gate)
+            {
+                output.WriteLine(
+                    $"SCREEN={Id} " +
+                    $"ROWS={screen.Rows} " +
+                    $"COLUMNS={screen.Columns} " +
+                    $"CURSOR={screen.Row + 1}," +
+                    $"{screen.Column + 1} " +
+                    $"VISIBLE={screen.CursorVisible} " +
+                    $"APP_CURSOR={screen.ApplicationCursor} " +
+                    $"APP_KEYPAD={screen.ApplicationKeypad}");
+
+                for (int row = 0;
+                     row < screen.Rows; row++)
+                {
+                    output.WriteLine(
+                        $"ROW={row + 1}|" +
+                        screen.Line(row).TrimEnd());
+                }
+
+                if (readerError is not null)
+                    throw new IOException(readerError);
+            }
+        }
+
+        public void ScreenCell(
+            int row, int column, TextWriter output)
+        {
+            lock (gate)
+            {
+                if (row < 1 || row > screen.Rows ||
+                    column < 1 || column > screen.Columns)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        "Cell is outside the screen.");
+                }
+
+                TerminalScreen.Cell cell =
+                    screen.At(row - 1, column - 1);
+
+                output.WriteLine(
+                    $"CELL={Id}:{row},{column} " +
+                    $"U+{cell.Symbol.Value:X4} " +
+                    $"FG={cell.Foreground} " +
+                    $"BG={cell.Background} " +
+                    $"ATTR={cell.Attributes}");
             }
         }
 
@@ -974,7 +1044,8 @@ internal sealed class Terminal : IDisposable
     {
         return name is "tsnew" or "tslist" or
             "tssend" or "tsread" or "tsresize" or
-            "tswait" or "tsclose";
+            "tswait" or "tsclose" or
+            "tsscreen" or "tscell";
     }
 
     private static Session FindSession(string[] args)
@@ -1040,6 +1111,28 @@ internal sealed class Terminal : IDisposable
 
                 return 0;
 
+            case "tsscreen":
+                if (args.Length != 2)
+                    throw new ArgumentException(
+                        "Usage: tsscreen ID");
+
+                FindSession(args).ScreenSnapshot(output);
+                return 0;
+
+            case "tscell":
+                if (args.Length != 4 ||
+                    !int.TryParse(args[2], out int row) ||
+                    !int.TryParse(args[3], out int column))
+                {
+                    throw new ArgumentException(
+                        "Usage: tscell ID ROW COLUMN");
+                }
+
+                FindSession(args).ScreenCell(
+                    row, column, output);
+
+                return 0;
+
             case "tsresize":
                 if (args.Length != 4 ||
                     !ushort.TryParse(args[2], out ushort rows) ||
@@ -1049,7 +1142,8 @@ internal sealed class Terminal : IDisposable
                         "Usage: tsresize ID ROWS COLUMNS");
                 }
 
-                FindSession(args).Pty.Resize(rows, columns);
+                FindSession(args).ResizeScreen(
+                    rows, columns);
 
                 return 0;
 
