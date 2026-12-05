@@ -705,6 +705,12 @@ internal sealed class Terminal : IDisposable
         private readonly object inputGate = new();
 
         private readonly Thread reader;
+
+        public IDisposable? ComponentLease
+        {
+            get;
+            set;
+        }
         private readonly object gate = new();
 
         private readonly byte[] queue =
@@ -1080,6 +1086,15 @@ internal sealed class Terminal : IDisposable
 
         public void Dispose()
         {
+            using IDisposable? lease = ComponentLease;
+
+            ComponentLease = null;
+
+            DisposeCore();
+        }
+
+        private void DisposeCore()
+        {
             stopping = true;
 
             try
@@ -1281,6 +1296,34 @@ internal sealed class Terminal : IDisposable
 
             default:
                 return 127;
+        }
+    }
+
+    public static int OpenLeasedSession(
+        string[] command,
+        TextWriter output,
+        IDisposable? lease)
+    {
+        try
+        {
+            int id = nextSession;
+
+            int result =
+                SessionCommand(command, output);
+
+            if (result == 0)
+            {
+                sessions[id].ComponentLease = lease;
+
+                // Ownership transferred to session.
+                lease = null;
+            }
+
+            return result;
+        }
+        finally
+        {
+            lease?.Dispose();
         }
     }
 

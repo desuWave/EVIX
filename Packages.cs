@@ -1595,6 +1595,127 @@ internal static class Packages
         }
     }
 
+    private static string LeasePath(
+        string root, string id)
+    {
+        ValidateId(id);
+
+        return Path.Combine(
+            root, ".lease-" + id);
+    }
+
+    private static FileStream OpenLease(
+        string root, string id,
+        bool exclusive)
+    {
+        string path = LeasePath(root, id);
+
+        // The package store lock is held
+        // while creating or acquiring leases.
+        if (!File.Exists(path))
+        {
+            using FileStream created = new(
+                path,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None);
+        }
+
+        RejectLink(path);
+
+        try
+        {
+            return new FileStream(
+                path,
+                FileMode.Open,
+                exclusive
+                    ? FileAccess.ReadWrite
+                    : FileAccess.Read,
+                exclusive
+                    ? FileShare.None
+                    : FileShare.Read);
+        }
+        catch (IOException ex)
+        {
+            throw new InvalidOperationException(
+                $"Component lease unavailable: {id}",
+                ex);
+        }
+    }
+
+    private sealed class ComponentLease :
+        IDisposable
+    {
+        private readonly List<FileStream>
+            handles = new();
+
+        public void Add(FileStream handle)
+        {
+            handles.Add(handle);
+        }
+
+        public void Dispose()
+        {
+            foreach (FileStream handle in handles)
+                handle.Dispose();
+
+            handles.Clear();
+        }
+    }
+
+    private static IDisposable AcquireComponentLease(
+        string root, Manifest manifest)
+    {
+        ComponentLease lease = new();
+
+        HashSet<string> visited =
+            new(StringComparer.Ordinal);
+
+        void Visit(Manifest current)
+        {
+            if (!visited.Add(current.Id))
+                return;
+
+            if (visited.Count > 1025)
+                throw new InvalidDataException(
+                    "Component lease graph exceeds limit.");
+
+            lease.Add(
+                OpenLease(root, current.Id, false));
+
+            if (current.Dependencies is null)
+                return;
+
+            foreach (var requirement in
+                current.Dependencies)
+            {
+                Manifest dependency =
+                    InstalledManifest(
+                        PackagePath(root, requirement.Key),
+                        requirement.Key);
+
+                if (dependency.Version != requirement.Value)
+                    throw new InvalidDataException(
+                        "Dependency version changed.");
+
+                Visit(dependency);
+            }
+        }
+
+        try
+        {
+            Visit(manifest);
+
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+
+            throw;
+        }
+    }
+
     private static int OpenComponentSession(
         string store,
         string[] args,
@@ -1693,8 +1814,11 @@ internal static class Packages
             Environment.CurrentDirectory =
                 component.Root;
 
-            return Terminal.SessionCommand(
-                command.ToArray(), output);
+            return Terminal.OpenLeasedSession(
+                command.ToArray(),
+                output,
+                AcquireComponentLease(
+                    store, component.Manifest));
         }
         finally
         {
@@ -1912,6 +2036,9 @@ internal static class Packages
                 if (!Directory.Exists(directory))
                     throw new DirectoryNotFoundException(
                         "Package not installed.");
+
+                using FileStream removalLease =
+                    OpenLease(root, id, true);
 
                 RequireRemovable(root, id);
 
