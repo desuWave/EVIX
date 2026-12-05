@@ -12,7 +12,7 @@ internal static class Packages
     private const long PayloadLimit =
         64L * 1024 * 1024;
 
-    private const int ManifestLimit = 8192;
+    private const int ManifestLimit = 131072;
 
     private const string ManifestName =
         "manifest.json";
@@ -26,7 +26,19 @@ internal static class Packages
         string Version,
         long Size,
         string Sha256,
-        Dictionary<string, string>? Dependencies = null);
+        Dictionary<string, string>? Dependencies = null,
+        FileRecord[]? Files = null);
+
+    internal sealed record FileRecord(
+        string Path,
+        long Size,
+        string Sha256);
+
+    private const int TreeFormat = 2;
+
+    private const int FileLimit = 256;
+
+    private const string TreeName = "files";
 
     private static readonly JsonSerializerOptions
         JsonOptions = new()
@@ -150,12 +162,14 @@ internal static class Packages
     private static void ValidateManifest(
         Manifest manifest)
     {
-        if (manifest.Format != Format)
+        if (manifest.Format != Format && manifest.Format != TreeFormat)
             throw new InvalidDataException(
                 "Unsupported EVP format.");
 
         ValidateId(manifest.Id);
         ValidateVersion(manifest.Version);
+
+        ValidateFileInventory(manifest);
 
         ValidateDependencies(
             manifest.Id, manifest.Dependencies);
@@ -312,6 +326,10 @@ internal static class Packages
         output.WriteLine(
             $"SHA256={manifest.Sha256}");
 
+        if (manifest.Format == TreeFormat)
+            output.WriteLine(
+                $"FORMAT=2 FILE_COUNT={manifest.Files!.Length}");
+
         if (manifest.Dependencies is not null)
         {
             foreach (var dependency in
@@ -322,6 +340,555 @@ internal static class Packages
                 output.WriteLine(
                     $"REQUIRES={dependency.Key} " +
                     $"VERSION={dependency.Value}");
+            }
+        }
+    }
+
+    private static void ValidateRelativePath(string path)
+    {
+        if (string.IsNullOrEmpty(path) ||
+            path.Length > 240 ||
+            path.Contains('\\') ||
+            path.Contains(':') ||
+            path.StartsWith('/'))
+        {
+            throw new InvalidDataException(
+                "Invalid package file path.");
+        }
+
+        string[] parts = path.Split('/');
+
+        if (parts.Length > 16)
+            throw new InvalidDataException(
+                "Package path is too deep.");
+
+        foreach (string part in parts)
+        {
+            if (part.Length == 0 ||
+                part is "." or ".." ||
+                part.Any(char.IsControl))
+            {
+                throw new InvalidDataException(
+                    $"Invalid package path: {path}");
+            }
+        }
+    }
+
+    private static string TreePath(
+        string root, string relative)
+    {
+        ValidateRelativePath(relative);
+
+        string fullRoot =
+            Path.GetFullPath(root);
+
+        string result = Path.GetFullPath(
+            Path.Combine(fullRoot, relative));
+
+        if (!result.StartsWith(
+            fullRoot.TrimEnd('/') + "/",
+            StringComparison.Ordinal))
+        {
+            throw new InvalidDataException(
+                "Package path escapes its root.");
+        }
+
+        return result;
+    }
+
+    private static string InventoryDigest(
+        FileRecord[] files)
+    {
+        byte[] data =
+            JsonSerializer.SerializeToUtf8Bytes(
+                files, JsonOptions);
+
+        return Convert.ToHexString(
+            SHA256.HashData(data))
+            .ToLowerInvariant();
+    }
+
+    private static void ValidateFileInventory(
+        Manifest manifest)
+    {
+        if (manifest.Format == Format)
+        {
+            if (manifest.Files is not null)
+                throw new InvalidDataException(
+                    "Unexpected file inventory.");
+
+            return;
+        }
+
+        FileRecord[] files = manifest.Files
+            ?? throw new InvalidDataException(
+                "Missing file inventory.");
+
+        if (files.Length == 0 ||
+            files.Length > FileLimit)
+        {
+            throw new InvalidDataException(
+                "Invalid package file count.");
+        }
+
+        HashSet<string> paths =
+            new(StringComparer.Ordinal);
+
+        long total = 0;
+
+        string? previous = null;
+
+        foreach (FileRecord entry in files)
+        {
+            if (entry is null)
+                throw new InvalidDataException(
+                    "Invalid file record.");
+
+            ValidateRelativePath(entry.Path);
+
+            if (entry.Size < 0 ||
+                entry.Size > PayloadLimit ||
+                entry.Sha256 is null ||
+                !Regex.IsMatch(
+                    entry.Sha256,
+                    @"\A[0-9a-f]{64}\z"))
+            {
+                throw new InvalidDataException(
+                    "Invalid file record.");
+            }
+
+            if (previous is not null &&
+                StringComparer.Ordinal.Compare(
+                    previous, entry.Path) >= 0)
+            {
+                throw new InvalidDataException(
+                    "Unsorted or duplicate file path.");
+            }
+
+            previous = entry.Path;
+
+            paths.Add(entry.Path);
+
+            total += entry.Size;
+
+            if (total > PayloadLimit)
+                throw new InvalidDataException(
+                    "Package exceeds total size limit.");
+        }
+
+        foreach (string path in paths)
+        {
+            int slash = path.LastIndexOf('/');
+
+            while (slash >= 0)
+            {
+                if (paths.Contains(path[..slash]))
+                    throw new InvalidDataException(
+                        "File and directory collision.");
+
+                slash = path.LastIndexOf(
+                    '/', slash - 1 < 0 ? 0 : slash - 1);
+
+                if (slash == 0)
+                    break;
+            }
+        }
+
+        if (total != manifest.Size ||
+            InventoryDigest(files) != manifest.Sha256)
+        {
+            throw new InvalidDataException(
+                "File inventory integrity mismatch.");
+        }
+    }
+
+    private static void RejectLink(string path)
+    {
+        if ((File.GetAttributes(path) &
+            FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidDataException(
+                $"Symbolic links are not supported: {path}");
+        }
+    }
+
+    private static List<string> EnumerateTree(
+        string root)
+    {
+        RejectLink(root);
+
+        List<string> files = new();
+
+        int visited = 0;
+
+        void Visit(string directory, int depth)
+        {
+            if (depth > 16)
+                throw new InvalidDataException(
+                    "Directory tree is too deep.");
+
+            foreach (string path in
+                Directory.EnumerateFileSystemEntries(
+                    directory))
+            {
+                if (++visited > 4096)
+                    throw new InvalidDataException(
+                        "Too many directory entries.");
+
+                RejectLink(path);
+
+                if (Directory.Exists(path))
+                {
+                    Visit(path, depth + 1);
+                    continue;
+                }
+
+                if (!File.Exists(path))
+                    throw new InvalidDataException(
+                        "Unsupported filesystem entry.");
+
+                string relative =
+                    Path.GetRelativePath(root, path);
+
+                ValidateRelativePath(relative);
+
+                files.Add(relative);
+
+                if (files.Count > FileLimit)
+                    throw new InvalidDataException(
+                        "Too many package files.");
+            }
+        }
+
+        Visit(root, 0);
+
+        files.Sort(StringComparer.Ordinal);
+
+        return files;
+    }
+
+    private static void PackDirectory(
+        string id,
+        string version,
+        Dictionary<string, string>? dependencies,
+        string sourcePath,
+        string archivePath,
+        TextWriter output)
+    {
+        ValidateId(id);
+        ValidateVersion(version);
+        ValidateDependencies(id, dependencies);
+
+        string sourceRoot =
+            Path.GetFullPath(sourcePath);
+
+        string target =
+            Path.GetFullPath(archivePath);
+
+        if (!Directory.Exists(sourceRoot))
+            throw new DirectoryNotFoundException(
+                sourceRoot);
+
+        if (target.StartsWith(
+            sourceRoot.TrimEnd('/') + "/",
+            StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "Archive cannot be inside source tree.");
+        }
+
+        if (File.Exists(target) ||
+            Directory.Exists(target))
+        {
+            throw new IOException(
+                "Package archive already exists.");
+        }
+
+        List<string> paths =
+            EnumerateTree(sourceRoot);
+
+        if (paths.Count == 0)
+            throw new InvalidDataException(
+                "Package source tree is empty.");
+
+        string temporary =
+            target + "." +
+            Guid.NewGuid().ToString("N") +
+            ".tmp";
+
+        bool created = false;
+
+        try
+        {
+            Manifest manifest;
+
+            using (FileStream file = new(
+                temporary, FileMode.CreateNew,
+                FileAccess.Write, FileShare.None))
+            {
+                created = true;
+
+                using ZipArchive archive = new(
+                    file, ZipArchiveMode.Create);
+
+                List<FileRecord> inventory = new();
+
+                long total = 0;
+
+                foreach (string relative in paths)
+                {
+                    string path =
+                        TreePath(sourceRoot, relative);
+
+                    RejectLink(path);
+
+                    using FileStream source =
+                        File.OpenRead(path);
+
+                    if (source.Length >
+                        PayloadLimit - total)
+                    {
+                        throw new InvalidDataException(
+                            "Package exceeds 64 MiB.");
+                    }
+
+                    ZipArchiveEntry entry =
+                        archive.CreateEntry(
+                            TreeName + "/" + relative,
+                            CompressionLevel.Optimal);
+
+                    using Stream destination =
+                        entry.Open();
+
+                    var actual = CopyPayload(
+                        source, destination);
+
+                    total += actual.Size;
+
+                    if (total > PayloadLimit)
+                        throw new InvalidDataException(
+                            "Package exceeds 64 MiB.");
+
+                    inventory.Add(new FileRecord(
+                        relative,
+                        actual.Size,
+                        actual.Digest));
+                }
+
+                FileRecord[] files =
+                    inventory.ToArray();
+
+                manifest = new Manifest(
+                    TreeFormat,
+                    id,
+                    version,
+                    total,
+                    InventoryDigest(files),
+                    dependencies,
+                    files);
+
+                ValidateManifest(manifest);
+
+                byte[] metadata =
+                    JsonSerializer.SerializeToUtf8Bytes(
+                        manifest, JsonOptions);
+
+                if (metadata.Length > ManifestLimit)
+                    throw new InvalidDataException(
+                        "Manifest exceeds limit.");
+
+                using Stream destinationManifest =
+                    archive.CreateEntry(
+                        ManifestName,
+                        CompressionLevel.Optimal)
+                    .Open();
+
+                destinationManifest.Write(metadata);
+            }
+
+            File.Move(temporary, target);
+
+            created = false;
+
+            Describe(manifest, output);
+
+            output.WriteLine($"FILES={paths.Count}");
+
+            output.WriteLine($"PACKED={target}");
+        }
+        finally
+        {
+            if (created)
+                File.Delete(temporary);
+        }
+    }
+
+    private static void InstallDirectory(
+        string root,
+        ZipArchive archive,
+        Manifest manifest,
+        TextWriter output)
+    {
+        FileRecord[] files = manifest.Files!;
+
+        if (archive.Entries.Count != files.Length + 1)
+            throw new InvalidDataException(
+                "Unexpected archive entries.");
+
+        Dictionary<string, ZipArchiveEntry> entries =
+            new(StringComparer.Ordinal);
+
+        foreach (ZipArchiveEntry entry in
+            archive.Entries)
+        {
+            if (!entries.TryAdd(
+                entry.FullName, entry))
+            {
+                throw new InvalidDataException(
+                    "Duplicate archive entry.");
+            }
+        }
+
+        foreach (FileRecord record in files)
+        {
+            if (!entries.TryGetValue(
+                TreeName + "/" + record.Path,
+                out ZipArchiveEntry? entry) ||
+                entry.Length != record.Size)
+            {
+                throw new InvalidDataException(
+                    $"Missing or invalid file: {record.Path}");
+            }
+        }
+
+        VerifyDependencies(root, manifest);
+
+        string target =
+            PackagePath(root, manifest.Id);
+
+        if (File.Exists(target) ||
+            Directory.Exists(target))
+        {
+            throw new IOException(
+                "Package already installed.");
+        }
+
+        string stage = Path.Combine(
+            root,
+            ".stage-" +
+            Guid.NewGuid().ToString("N"));
+
+        Directory.CreateDirectory(stage);
+
+        try
+        {
+            string tree =
+                Path.Combine(stage, TreeName);
+
+            Directory.CreateDirectory(tree);
+
+            foreach (FileRecord record in files)
+            {
+                string path =
+                    TreePath(tree, record.Path);
+
+                Directory.CreateDirectory(
+                    Path.GetDirectoryName(path)!);
+
+                using Stream source =
+                    entries[
+                        TreeName + "/" + record.Path]
+                    .Open();
+
+                using FileStream destination =
+                    new(path, FileMode.CreateNew,
+                        FileAccess.Write,
+                        FileShare.None);
+
+                var actual = CopyPayload(
+                    source, destination);
+
+                if (actual.Size != record.Size ||
+                    actual.Digest != record.Sha256)
+                {
+                    throw new InvalidDataException(
+                        $"File integrity mismatch: {record.Path}");
+                }
+
+                destination.Flush(true);
+            }
+
+            using (FileStream metadata = new(
+                Path.Combine(stage, ManifestName),
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None))
+            {
+                JsonSerializer.Serialize(
+                    metadata, manifest, JsonOptions);
+
+                metadata.Flush(true);
+            }
+
+            Directory.Move(stage, target);
+        }
+        finally
+        {
+            if (Directory.Exists(stage))
+                Directory.Delete(stage, true);
+        }
+
+        Describe(manifest, output);
+
+        output.WriteLine($"FILES={files.Length}");
+
+        output.WriteLine(
+            $"INSTALLED={manifest.Id}");
+    }
+
+    private static void VerifyDirectory(
+        string directory, Manifest manifest)
+    {
+        string tree =
+            Path.Combine(directory, TreeName);
+
+        List<string> actualPaths =
+            EnumerateTree(tree);
+
+        FileRecord[] expected = manifest.Files!;
+
+        if (actualPaths.Count != expected.Length)
+            throw new InvalidDataException(
+                "Installed file count mismatch.");
+
+        for (int i = 0; i < expected.Length; i++)
+        {
+            FileRecord record = expected[i];
+
+            if (actualPaths[i] != record.Path)
+                throw new InvalidDataException(
+                    "Installed file inventory mismatch.");
+
+            string path =
+                TreePath(tree, record.Path);
+
+            RejectLink(path);
+
+            using FileStream source =
+                File.OpenRead(path);
+
+            if (source.Length != record.Size)
+                throw new InvalidDataException(
+                    $"File size mismatch: {record.Path}");
+
+            var actual =
+                CopyPayload(source, Stream.Null);
+
+            if (actual.Size != record.Size ||
+                actual.Digest != record.Sha256)
+            {
+                throw new InvalidDataException(
+                    $"File integrity mismatch: {record.Path}");
             }
         }
     }
@@ -433,6 +1000,29 @@ internal static class Packages
 
         using ZipArchive archive = new(
             file, ZipArchiveMode.Read);
+
+        ZipArchiveEntry initialMetadata =
+            archive.GetEntry(ManifestName)
+            ?? throw new InvalidDataException(
+                "Missing EVP manifest.");
+
+        Manifest initialManifest;
+
+        using (Stream metadataStream =
+            initialMetadata.Open())
+        {
+            initialManifest =
+                ReadManifest(metadataStream);
+        }
+
+        if (initialManifest.Format == TreeFormat)
+        {
+            InstallDirectory(
+                root, archive,
+                initialManifest, output);
+
+            return;
+        }
 
         if (archive.Entries.Count != 2)
             throw new InvalidDataException(
@@ -672,6 +1262,27 @@ internal static class Packages
     private static Manifest VerifyPayload(
         string directory, string id)
     {
+        RejectLink(directory);
+
+        Manifest manifest =
+            InstalledManifest(directory, id);
+
+        if (manifest.Format == TreeFormat)
+        {
+            VerifyDirectory(directory, manifest);
+
+            return manifest;
+        }
+
+        RejectLink(
+            Path.Combine(directory, PayloadName));
+
+        return VerifySinglePayload(directory, id);
+    }
+
+    private static Manifest VerifySinglePayload(
+        string directory, string id)
+    {
         Manifest manifest =
             InstalledManifest(directory, id);
 
@@ -733,6 +1344,10 @@ internal static class Packages
         output.WriteLine(
             "epkg install ARCHIVE");
 
+        output.WriteLine(
+            "epkg packdir ID VERSION DIRECTORY ARCHIVE " +
+            "[ID=VERSION ...]");
+
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
         output.WriteLine("epkg verify ID");
@@ -747,6 +1362,21 @@ internal static class Packages
             args[1] == "help")
         {
             Help(output);
+            return 0;
+        }
+
+        if (args[1] == "packdir")
+        {
+            if (args.Length < 6)
+                throw new ArgumentException(
+                    "Usage: epkg packdir ID VERSION " +
+                    "DIRECTORY ARCHIVE [ID=VERSION ...]");
+
+            PackDirectory(
+                args[2], args[3],
+                ParseDependencies(args),
+                args[4], args[5], output);
+
             return 0;
         }
 
@@ -830,11 +1460,13 @@ internal static class Packages
                 string directory =
                     PackagePath(root, id);
 
-                Verify(directory, id);
+                Manifest verified = Verify(directory, id);
 
                 output.WriteLine(
                     Path.Combine(
-                        directory, PayloadName));
+                        directory,
+                        verified.Format == TreeFormat
+                            ? TreeName : PayloadName));
 
                 return 0;
             }
