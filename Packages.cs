@@ -1327,6 +1327,153 @@ internal static class Packages
             $"PACKAGES={count}");
     }
 
+    private static (
+        Manifest Manifest,
+        string Root,
+        string File)
+        ResolveComponent(
+            string store,
+            string id,
+            string relative)
+    {
+        ValidateId(id);
+        ValidateRelativePath(relative);
+
+        string directory =
+            PackagePath(store, id);
+
+        Manifest manifest =
+            Verify(directory, id);
+
+        if (manifest.Format != TreeFormat)
+        {
+            throw new InvalidOperationException(
+                "Component execution requires EVP format 2.");
+        }
+
+        bool registered =
+            manifest.Files!.Any(
+                item => item.Path == relative);
+
+        if (!registered)
+            throw new FileNotFoundException(
+                "File is not registered in the component.",
+                relative);
+
+        string tree =
+            Path.Combine(directory, TreeName);
+
+        string path =
+            TreePath(tree, relative);
+
+        RejectLink(path);
+
+        if (!File.Exists(path))
+            throw new FileNotFoundException(
+                "Component file is missing.", path);
+
+        return (manifest, tree, path);
+    }
+
+    private static int ExecuteComponent(
+        string store,
+        string[] args,
+        TextWriter output)
+    {
+        if (args.Length < 4)
+            throw new ArgumentException(
+                "Usage: epkg exec ID FILE [ARGS ...]");
+
+        var component = ResolveComponent(
+            store, args[2], args[3]);
+
+        if (!component.File.EndsWith(
+            ".sh", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Only .sh scenarios are supported.");
+        }
+
+        const string interpreter =
+            "/system/bin/sh";
+
+        if (!File.Exists(interpreter))
+            throw new FileNotFoundException(
+                "System shell unavailable.",
+                interpreter);
+
+        System.Diagnostics.ProcessStartInfo start =
+            new()
+            {
+                FileName = interpreter,
+                WorkingDirectory = component.Root,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = false,
+                RedirectStandardInput = false
+            };
+
+        start.ArgumentList.Add(
+            component.File);
+
+        for (int i = 4; i < args.Length; i++)
+            start.ArgumentList.Add(args[i]);
+
+        start.Environment["EVIX_COMPONENT_ID"] =
+            component.Manifest.Id;
+
+        start.Environment["EVIX_COMPONENT_VERSION"] =
+            component.Manifest.Version;
+
+        start.Environment["EVIX_COMPONENT_ROOT"] =
+            component.Root;
+
+        start.Environment["EVIX_PACKAGE_ROOT"] =
+            store;
+
+        using System.Diagnostics.Process child =
+            System.Diagnostics.Process.Start(start)
+            ?? throw new InvalidOperationException(
+                "Cannot start component.");
+
+        try
+        {
+            char[] buffer = new char[4096];
+
+            int received;
+
+            while ((received =
+                child.StandardOutput.Read(
+                    buffer, 0, buffer.Length)) > 0)
+            {
+                output.Write(
+                    buffer, 0, received);
+
+                output.Flush();
+            }
+
+            child.WaitForExit();
+
+            return child.ExitCode;
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                try
+                {
+                    child.Kill();
+                }
+                catch (InvalidOperationException)
+                    when (child.HasExited)
+                {
+                }
+
+                child.WaitForExit();
+            }
+        }
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -1347,6 +1494,12 @@ internal static class Packages
         output.WriteLine(
             "epkg packdir ID VERSION DIRECTORY ARCHIVE " +
             "[ID=VERSION ...]");
+
+        output.WriteLine(
+            "epkg resolve ID FILE");
+
+        output.WriteLine(
+            "epkg exec ID FILE [ARGS ...]");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
@@ -1405,6 +1558,22 @@ internal static class Packages
 
         switch (args[1])
         {
+            case "resolve":
+            {
+                RequireArguments(args, 4);
+
+                var component = ResolveComponent(
+                    root, args[2], args[3]);
+
+                output.WriteLine(component.File);
+
+                return 0;
+            }
+
+            case "exec":
+                return ExecuteComponent(
+                    root, args, output);
+
             case "install":
                 RequireArguments(args, 3);
 
