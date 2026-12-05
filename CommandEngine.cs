@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.3";
+    private const string Version = "0.0.4";
     private static int status;
     private static bool exiting;
 
@@ -47,7 +47,9 @@ internal static class CommandEngine
                 return args.Length == 2
                     ? Evaluate(args[1]) : 2;
 
-            return Dispatch(args, null, Console.Out);
+            return ExecuteBinary(
+                args, null,
+                Console.OpenStandardOutput());
         }
 
         Console.WriteLine($"EVIX.Android {Version}");
@@ -341,55 +343,210 @@ internal static class CommandEngine
 
     private static int ExecuteJob(Job job)
     {
-        string? pipe = null;
-        int result = 0;
-
-        for (int i = 0; i < job.Stages.Count; i++)
+        foreach (Stage stage in job.Stages)
         {
-            Stage stage = job.Stages[i];
-
-            string[] args = stage.Words
-                .Select(Expand).ToArray();
-
-            bool piped = i + 1 < job.Stages.Count;
+            string name = Expand(stage.Words[0]);
 
             if (job.Stages.Count > 1 &&
-                (args[0] is "cd" or "export" or "unset" or "exit"
-                    || ProcessJobs.IsCommand(args[0])))
+                (name is "cd" or "export" or "unset" or "exit"
+                    || ProcessJobs.IsCommand(name)))
             {
                 throw new FormatException(
                     "State-changing command inside pipeline.");
             }
-
-            if (stage.Input is not null)
-                pipe = File.ReadAllText(Expand(stage.Input));
-
-            using StringWriter buffer = new();
-
-            if (stage.Output is not null)
-            {
-                using StreamWriter file = new(
-                    Expand(stage.Output), stage.Append,
-                    new UTF8Encoding(false));
-
-                result = Dispatch(args, pipe, file);
-                pipe = "";
-            }
-            else if (piped)
-            {
-                result = Dispatch(args, pipe, buffer);
-                pipe = buffer.ToString();
-            }
-            else
-            {
-                result = Dispatch(args, pipe, Console.Out);
-            }
-
-            if (exiting)
-                break;
         }
 
-        return result;
+        MemoryStream? pipe = null;
+        int result = 0;
+
+        try
+        {
+            for (int i = 0; i < job.Stages.Count; i++)
+            {
+                Stage stage = job.Stages[i];
+
+                string[] args = stage.Words
+                    .Select(Expand).ToArray();
+
+                bool piped = i + 1 < job.Stages.Count;
+
+                using FileStream? fileInput =
+                    stage.Input is null
+                        ? null
+                        : File.OpenRead(Expand(stage.Input));
+
+                Stream? input = fileInput ?? (Stream?)pipe;
+
+                using FileStream? fileOutput =
+                    stage.Output is null
+                        ? null
+                        : File.Open(
+                            Expand(stage.Output),
+                            stage.Append
+                                ? FileMode.Append
+                                : FileMode.Create,
+                            FileAccess.Write);
+
+                MemoryStream? next = piped
+                    ? new MemoryStream()
+                    : null;
+
+                try
+                {
+                    Stream output =
+                        (Stream?)fileOutput ??
+                        (Stream?)next ??
+                        Console.OpenStandardOutput();
+
+                    result = ExecuteBinary(
+                        args, input, output);
+
+                    output.Flush();
+
+                    if (next is not null)
+                        next.Position = 0;
+                }
+                catch
+                {
+                    next?.Dispose();
+                    throw;
+                }
+
+                pipe?.Dispose();
+                pipe = next;
+
+                if (exiting)
+                    break;
+            }
+
+            return result;
+        }
+        finally
+        {
+            pipe?.Dispose();
+        }
+    }
+
+    private static int ExecuteBinary(
+        string[] args, Stream? input, Stream output)
+    {
+        try
+        {
+            if (args[0] == "cat")
+            {
+                if (args.Length == 1)
+                {
+                    Stream source = input ??
+                        Console.OpenStandardInput();
+
+                    source.CopyTo(output);
+                }
+                else
+                {
+                    foreach (string path in args.Skip(1))
+                    {
+                        using FileStream source =
+                            File.OpenRead(path);
+
+                        source.CopyTo(output);
+                    }
+                }
+
+                return 0;
+            }
+
+            if (args[0] == "run")
+                return ExternalBinary(
+                    args.Skip(1).ToArray(),
+                    input, output);
+
+            using StreamWriter writer = new(
+                output,
+                new UTF8Encoding(false),
+                4096,
+                leaveOpen: true);
+
+            writer.AutoFlush = true;
+
+            return Dispatch(args, null, writer);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(
+                $"EVIX: {ex.Message}");
+
+            return 1;
+        }
+    }
+
+    private static int ExternalBinary(
+        string[] args, Stream? input, Stream output)
+    {
+        ProcessStartInfo start = new()
+        {
+            FileName = Arg(args, 0),
+            UseShellExecute = false,
+            RedirectStandardInput = input is not null,
+            RedirectStandardOutput = true
+        };
+
+        foreach (string arg in args.Skip(1))
+            start.ArgumentList.Add(arg);
+
+        using Process process = Process.Start(start)
+            ?? throw new InvalidOperationException(
+                "Cannot start process.");
+
+        Task write = input is null
+            ? Task.CompletedTask
+            : FeedBinary(
+                input,
+                process.StandardInput.BaseStream);
+
+        Task read = process.StandardOutput
+            .BaseStream.CopyToAsync(output);
+
+        try
+        {
+            Task.WhenAll(write, read)
+                .GetAwaiter().GetResult();
+
+            process.WaitForExit();
+
+            return process.ExitCode;
+        }
+        catch
+        {
+            if (!process.HasExited)
+                process.Kill();
+
+            process.WaitForExit();
+            throw;
+        }
+    }
+
+    private static async Task FeedBinary(
+        Stream source, Stream destination)
+    {
+        try
+        {
+            await source.CopyToAsync(destination);
+            await destination.FlushAsync();
+        }
+        catch (IOException)
+        {
+            // Consumer may close stdin early.
+        }
+        finally
+        {
+            try
+            {
+                destination.Dispose();
+            }
+            catch (IOException)
+            {
+            }
+        }
     }
 
     private static string Arg(string[] args, int index)
@@ -469,18 +626,9 @@ internal static class CommandEngine
                     break;
 
                 case "cat":
-                    if (args.Length == 1)
-                    {
-                        output.Write(
-                            input ?? Console.In.ReadToEnd());
-                    }
-                    else
-                    {
-                        foreach (string path in args.Skip(1))
-                            output.Write(File.ReadAllText(path));
-                    }
-                    break;
-
+                case "run":
+                    throw new InvalidOperationException(
+                        "Binary command dispatch required.");
                 case "mkdir":
                     Directory.CreateDirectory(Arg(args, 1));
                     break;
@@ -532,10 +680,6 @@ internal static class CommandEngine
                 case "false":
                     return 1;
 
-                case "run":
-                    return External(
-                        args.Skip(1).ToArray(), input, output);
-
                 case "exit":
                     int code = args.Length > 1
                         ? int.Parse(args[1]) : status;
@@ -558,65 +702,4 @@ internal static class CommandEngine
         }
     }
 
-    private static int External(
-        string[] args, string? input, TextWriter output)
-    {
-        bool capture = !ReferenceEquals(output, Console.Out);
-
-        ProcessStartInfo start = new()
-        {
-            FileName = Arg(args, 0),
-            UseShellExecute = false,
-            RedirectStandardInput = input is not null,
-            RedirectStandardOutput = capture
-        };
-
-        foreach (string arg in args.Skip(1))
-            start.ArgumentList.Add(arg);
-
-        using Process process = Process.Start(start)
-            ?? throw new InvalidOperationException(
-                "Cannot start process.");
-
-        Task write = input is null
-            ? Task.CompletedTask
-            : Feed(process, input);
-
-        Task<string>? read = capture
-            ? process.StandardOutput.ReadToEndAsync()
-            : null;
-
-        process.WaitForExit();
-
-        write.GetAwaiter().GetResult();
-
-        if (read is not null)
-            output.Write(read.GetAwaiter().GetResult());
-
-        return process.ExitCode;
-    }
-
-    private static async Task Feed(
-        Process process, string input)
-    {
-        try
-        {
-            await process.StandardInput.WriteAsync(input);
-            await process.StandardInput.FlushAsync();
-        }
-        catch (IOException)
-        {
-            // Consumer may close stdin before reading all data.
-        }
-        finally
-        {
-            try
-            {
-                process.StandardInput.Close();
-            }
-            catch (IOException)
-            {
-            }
-        }
-    }
 }
