@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.1.5";
+    private const string Version = "0.2.0";
     private static int status;
     private static bool exiting;
 
@@ -569,7 +569,8 @@ internal static class CommandEngine
 
             if (name is "cd" or "export" or "unset" or "exit"
                 || ProcessJobs.IsCommand(name)
-                || Terminal.IsSessionCommand(name))
+                || Terminal.IsSessionCommand(name)
+                || name == "epkg")
             {
                 throw new FormatException(
                     "State-changing command inside pipeline.");
@@ -856,7 +857,7 @@ internal static class CommandEngine
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
                         "tsnew tslist tssend tsread tsresize tswait tsclose " +
                         "screen screenprobe tsscreen tscell " +
-                        "tstype tskey tsbytes");
+                        "tstype tskey tsbytes epkg");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
@@ -891,6 +892,10 @@ internal static class CommandEngine
 
                 case "screenprobe":
                     return TerminalScreen.Probe(output);
+
+                case "epkg":
+                    return Packages.Execute(
+                        args, output);
 
                 case "version":
                     output.WriteLine($"EVIX.Android {Version}");
