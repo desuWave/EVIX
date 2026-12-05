@@ -1,0 +1,32 @@
+help
+version
+echo EVIX_SHELL_OK
+echo "Quoted argument test"
+mkdir "directory with spaces"
+cd "directory with spaces"
+pwd
+touch sample.txt
+ls
+cd ..
+echo FIRST > sample.txt
+echo SECOND >> sample.txt
+cat sample.txt
+echo PIPELINE_OK | cat | cat
+cat < sample.txt > copied.txt
+export EVIX_TEST=AXIOM
+echo "VARIABLE=$EVIX_TEST"
+echo 'LITERAL=$EVIX_TEST'
+unset EVIX_TEST
+echo "UNSET=$EVIX_TEST"
+true && echo AND_OK
+false && echo FAIL_AND
+false || echo OR_OK
+true || echo FAIL_OR
+echo SEQUENCE_A ; echo SEQUENCE_B
+false ; echo "STATUS=$?"
+echo "QUOTED=hello | world"
+echo "NATIVE_PIPELINE_OK" | run /system/bin/cat | cat
+run /system/bin/uname -m
+run /system/bin/sh -c 'exit 42'
+echo "NATIVE_STATUS=$?"
+exit 0
