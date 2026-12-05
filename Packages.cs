@@ -998,6 +998,14 @@ internal static class Packages
         using FileStream file =
             File.OpenRead(archivePath);
 
+        InstallArchive(root, file, output);
+    }
+
+    private static void InstallArchive(
+        string root,
+        Stream file,
+        TextWriter output)
+    {
         using ZipArchive archive = new(
             file, ZipArchiveMode.Read);
 
@@ -1833,6 +1841,371 @@ internal static class Packages
         }
     }
 
+    private const int SignatureSize = 64;
+
+    private const long SignedArchiveLimit =
+        70L * 1024 * 1024;
+
+    private const string CurveOid =
+        "1.2.840.10045.3.1.7";
+
+    private const DSASignatureFormat SignatureFormat =
+        DSASignatureFormat.IeeeP1363FixedFieldConcatenation;
+
+    private static byte[] ReadBoundedFile(
+        string path, int limit)
+    {
+        using FileStream source =
+            File.OpenRead(path);
+
+        byte[] buffer = new byte[limit + 1];
+
+        int total = 0;
+
+        while (total < buffer.Length)
+        {
+            int received = source.Read(
+                buffer, total,
+                buffer.Length - total);
+
+            if (received == 0)
+                break;
+
+            total += received;
+        }
+
+        if (total == 0 || total > limit)
+            throw new InvalidDataException(
+                "Invalid authentication file size.");
+
+        return buffer.AsSpan(0, total).ToArray();
+    }
+
+    private static string KeyFingerprint(
+        ECDsa key)
+    {
+        return Convert.ToHexString(
+            SHA256.HashData(
+                key.ExportSubjectPublicKeyInfo()))
+            .ToLowerInvariant();
+    }
+
+    private static ECDsa ReadSigningKey(
+        string path, bool requirePrivate)
+    {
+        byte[] encoded =
+            ReadBoundedFile(path, 8192);
+
+        ECDsa key = ECDsa.Create();
+
+        try
+        {
+            string pem =
+                System.Text.Encoding.UTF8
+                    .GetString(encoded);
+
+            if (requirePrivate)
+            {
+                if (!pem.Contains(
+                    "-----BEGIN PRIVATE KEY-----",
+                    StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        "Expected a PKCS#8 private key.");
+                }
+            }
+            else
+            {
+                if (!pem.Contains(
+                    "-----BEGIN PUBLIC KEY-----",
+                    StringComparison.Ordinal) ||
+                    pem.Contains(
+                        "PRIVATE KEY",
+                        StringComparison.Ordinal))
+                {
+                    throw new InvalidDataException(
+                        "Expected a public key.");
+                }
+            }
+
+            key.ImportFromPem(pem);
+
+            if (key.ExportParameters(false)
+                    .Curve.Oid.Value != CurveOid)
+            {
+                throw new InvalidDataException(
+                    "Expected the P-256 signing curve.");
+            }
+
+            if (requirePrivate)
+            {
+                byte[]? secret =
+                    key.ExportParameters(true).D;
+
+                if (secret is null)
+                    throw new InvalidDataException(
+                        "Private signing key required.");
+
+                CryptographicOperations.ZeroMemory(
+                    secret);
+            }
+
+            return key;
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(
+                encoded);
+        }
+    }
+
+    private static void WriteNewFile(
+        string path,
+        ReadOnlySpan<byte> data,
+        bool secret = false)
+    {
+        FileStreamOptions options = new()
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None
+        };
+
+        if (OperatingSystem.IsLinux() ||
+            OperatingSystem.IsAndroid())
+        {
+            options.UnixCreateMode =
+                UnixFileMode.UserRead |
+                UnixFileMode.UserWrite;
+        }
+
+        bool created = false;
+
+        try
+        {
+            using FileStream file =
+                new(path, options);
+
+            created = true;
+
+            file.Write(data);
+            file.Flush(true);
+        }
+        catch
+        {
+            if (created)
+                File.Delete(path);
+
+            throw;
+        }
+    }
+
+    private static void GenerateKeys(
+        string privatePath,
+        string publicPath,
+        TextWriter output)
+    {
+        privatePath = Path.GetFullPath(privatePath);
+        publicPath = Path.GetFullPath(publicPath);
+
+        if (privatePath == publicPath)
+            throw new ArgumentException(
+                "Key paths must be different.");
+
+        if (File.Exists(privatePath) ||
+            File.Exists(publicPath) ||
+            Directory.Exists(privatePath) ||
+            Directory.Exists(publicPath))
+        {
+            throw new IOException(
+                "Key destination already exists.");
+        }
+
+        using ECDsa key =
+            ECDsa.Create(
+                ECCurve.NamedCurves.nistP256);
+
+        byte[] privateData =
+            System.Text.Encoding.UTF8.GetBytes(
+                key.ExportPkcs8PrivateKeyPem());
+
+        byte[] publicData =
+            System.Text.Encoding.UTF8.GetBytes(
+                key.ExportSubjectPublicKeyInfoPem());
+
+        bool privateCreated = false;
+
+        try
+        {
+            WriteNewFile(
+                privatePath, privateData, true);
+
+            privateCreated = true;
+
+            WriteNewFile(publicPath, publicData);
+        }
+        catch
+        {
+            if (privateCreated)
+                File.Delete(privatePath);
+
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(
+                privateData);
+        }
+
+        output.WriteLine(
+            $"KEY_ID={KeyFingerprint(key)}");
+
+        output.WriteLine("KEY_GENERATION=PASS");
+    }
+
+    private static FileStream OpenSignedArchive(
+        string path)
+    {
+        FileStream file = new(
+            path, FileMode.Open,
+            FileAccess.Read, FileShare.Read);
+
+        try
+        {
+            if (file.Length == 0 ||
+                file.Length > SignedArchiveLimit)
+            {
+                throw new InvalidDataException(
+                    "Invalid signed archive size.");
+            }
+
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    private static void SignArchive(
+        string archivePath,
+        string privatePath,
+        string signaturePath,
+        TextWriter output)
+    {
+        using ECDsa key =
+            ReadSigningKey(privatePath, true);
+
+        using FileStream archive =
+            OpenSignedArchive(archivePath);
+
+        byte[] signature = key.SignData(
+            archive,
+            HashAlgorithmName.SHA256,
+            SignatureFormat);
+
+        if (signature.Length != SignatureSize)
+            throw new CryptographicException(
+                "Unexpected signature size.");
+
+        WriteNewFile(signaturePath, signature);
+
+        output.WriteLine(
+            $"KEY_ID={KeyFingerprint(key)}");
+
+        output.WriteLine(
+            $"SIGNATURE_SIZE={signature.Length}");
+
+        output.WriteLine("SIGNED=PASS");
+    }
+
+    private static string AuthenticateArchive(
+        Stream archive,
+        string publicPath,
+        string signaturePath)
+    {
+        using ECDsa key =
+            ReadSigningKey(publicPath, false);
+
+        byte[] signature =
+            ReadBoundedFile(
+                signaturePath, SignatureSize);
+
+        if (signature.Length != SignatureSize)
+            throw new InvalidDataException(
+                "Expected a 64-byte EVP signature.");
+
+        archive.Position = 0;
+
+        if (!key.VerifyData(
+            archive,
+            signature,
+            HashAlgorithmName.SHA256,
+            SignatureFormat))
+        {
+            throw new CryptographicException(
+                "EVP signature verification failed.");
+        }
+
+        archive.Position = 0;
+
+        return KeyFingerprint(key);
+    }
+
+    private static int AuthenticationCommand(
+        string[] args, TextWriter output)
+    {
+        switch (args[1])
+        {
+            case "keygen":
+                RequireArguments(args, 4);
+
+                GenerateKeys(
+                    args[2], args[3], output);
+
+                return 0;
+
+            case "sign":
+                RequireArguments(args, 5);
+
+                SignArchive(
+                    args[2], args[3],
+                    args[4], output);
+
+                return 0;
+
+            case "authenticate":
+            {
+                RequireArguments(args, 5);
+
+                using FileStream archive =
+                    OpenSignedArchive(args[2]);
+
+                string fingerprint =
+                    AuthenticateArchive(
+                        archive, args[3], args[4]);
+
+                output.WriteLine(
+                    $"KEY_ID={fingerprint}");
+
+                output.WriteLine(
+                    "AUTHENTICATED=PASS");
+
+                return 0;
+            }
+
+            default:
+                throw new ArgumentException(
+                    "Unknown authentication command.");
+        }
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -1869,6 +2242,18 @@ internal static class Packages
         output.WriteLine(
             "epkg open ID [ARGS ...]");
 
+        output.WriteLine(
+            "epkg keygen PRIVATE PUBLIC");
+
+        output.WriteLine(
+            "epkg sign ARCHIVE PRIVATE SIGNATURE");
+
+        output.WriteLine(
+            "epkg authenticate ARCHIVE PUBLIC SIGNATURE");
+
+        output.WriteLine(
+            "epkg install-signed ARCHIVE PUBLIC SIGNATURE");
+
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
         output.WriteLine("epkg verify ID");
@@ -1884,6 +2269,13 @@ internal static class Packages
         {
             Help(output);
             return 0;
+        }
+
+        if (args[1] is "keygen" or
+            "sign" or "authenticate")
+        {
+            return AuthenticationCommand(
+                args, output);
         }
 
         if (args[1] == "packdir")
@@ -1957,6 +2349,29 @@ internal static class Packages
             case "exec":
                 return ExecuteComponent(
                     root, args, output);
+
+            case "install-signed":
+            {
+                RequireArguments(args, 5);
+
+                using FileStream archive =
+                    OpenSignedArchive(args[2]);
+
+                string fingerprint =
+                    AuthenticateArchive(
+                        archive, args[3], args[4]);
+
+                InstallArchive(
+                    root, archive, output);
+
+                output.WriteLine(
+                    $"KEY_ID={fingerprint}");
+
+                output.WriteLine(
+                    "SIGNED_INSTALLATION=PASS");
+
+                return 0;
+            }
 
             case "install":
                 RequireArguments(args, 3);
