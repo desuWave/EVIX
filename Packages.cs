@@ -1375,6 +1375,53 @@ internal static class Packages
         return (manifest, tree, path);
     }
 
+    private static string ManagedHost(
+        Manifest manifest,
+        string componentRoot,
+        string componentFile)
+    {
+        string relative = Path.GetRelativePath(
+            componentRoot, componentFile);
+
+        string configuration =
+            Path.ChangeExtension(
+                relative, ".runtimeconfig.json");
+
+        if (!manifest.Files!.Any(
+            entry => entry.Path == configuration))
+        {
+            throw new InvalidDataException(
+                "Managed component requires a registered " +
+                ".runtimeconfig.json file.");
+        }
+
+        string configurationPath =
+            TreePath(componentRoot, configuration);
+
+        RejectLink(configurationPath);
+
+        if (!File.Exists(configurationPath))
+            throw new FileNotFoundException(
+                "Runtime configuration is missing.",
+                configurationPath);
+
+        string? host = Environment.ProcessPath;
+
+        if (string.IsNullOrEmpty(host) ||
+            !string.Equals(
+                Path.GetFileName(host),
+                "dotnet",
+                StringComparison.Ordinal) ||
+            !File.Exists(host))
+        {
+            throw new InvalidOperationException(
+                "Current EVIX process does not provide " +
+                "a reusable dotnet host.");
+        }
+
+        return host;
+    }
+
     private static int ExecuteComponent(
         string store,
         string[] args,
@@ -1387,19 +1434,34 @@ internal static class Packages
         var component = ResolveComponent(
             store, args[2], args[3]);
 
-        if (!component.File.EndsWith(
-            ".sh", StringComparison.Ordinal))
+        string extension =
+            Path.GetExtension(component.File);
+
+        bool managed = extension == ".dll";
+
+        string interpreter;
+
+        if (extension == ".sh")
+        {
+            interpreter = "/system/bin/sh";
+        }
+        else if (managed)
+        {
+            interpreter = ManagedHost(
+                component.Manifest,
+                component.Root,
+                component.File);
+        }
+        else
         {
             throw new InvalidOperationException(
-                "Only .sh scenarios are supported.");
+                "Only .sh and managed .dll " +
+                "components are supported.");
         }
-
-        const string interpreter =
-            "/system/bin/sh";
 
         if (!File.Exists(interpreter))
             throw new FileNotFoundException(
-                "System shell unavailable.",
+                "Component host unavailable.",
                 interpreter);
 
         System.Diagnostics.ProcessStartInfo start =
@@ -1413,11 +1475,17 @@ internal static class Packages
                 RedirectStandardInput = false
             };
 
+        if (managed)
+            start.ArgumentList.Add("exec");
+
         start.ArgumentList.Add(
             component.File);
 
         for (int i = 4; i < args.Length; i++)
             start.ArgumentList.Add(args[i]);
+
+        start.Environment["EVIX_COMPONENT_KIND"] =
+            managed ? "managed" : "shell";
 
         start.Environment["EVIX_COMPONENT_ID"] =
             component.Manifest.Id;

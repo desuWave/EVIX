@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.2.3";
+    private const string Version = "0.2.4";
     private static int status;
     private static bool exiting;
 
