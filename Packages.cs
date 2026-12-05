@@ -1422,6 +1422,59 @@ internal static class Packages
         return host;
     }
 
+    private static string ReadEntryPoint(
+        string store, string id)
+    {
+        var entry = ResolveComponent(
+            store, id, "entrypoint.txt");
+
+        if (new FileInfo(entry.File).Length > 1024)
+            throw new InvalidDataException(
+                "Component entry point is too large.");
+
+        string relative =
+            File.ReadAllText(entry.File)
+                .TrimEnd('\r', '\n');
+
+        ValidateRelativePath(relative);
+
+        if (relative.Contains('\r') ||
+            relative.Contains('\n'))
+        {
+            throw new InvalidDataException(
+                "Expected one component entry point.");
+        }
+
+        return relative;
+    }
+
+    private static string[] EntryArguments(
+        string store,
+        string[] args)
+    {
+        if (args.Length < 3)
+            throw new ArgumentException(
+                "Expected component ID.");
+
+        string relative =
+            ReadEntryPoint(store, args[2]);
+
+        string[] expanded =
+            new string[args.Length + 1];
+
+        expanded[0] = "epkg";
+        expanded[1] = "exec";
+        expanded[2] = args[2];
+        expanded[3] = relative;
+
+        Array.Copy(
+            args, 3,
+            expanded, 4,
+            args.Length - 3);
+
+        return expanded;
+    }
+
     private static int ExecuteComponent(
         string store,
         string[] args,
@@ -1542,6 +1595,120 @@ internal static class Packages
         }
     }
 
+    private static int OpenComponentSession(
+        string store,
+        string[] args,
+        TextWriter output)
+    {
+        if (args.Length < 4)
+            throw new ArgumentException(
+                "Usage: epkg session ID FILE [ARGS ...]");
+
+        var component = ResolveComponent(
+            store, args[2], args[3]);
+
+        string extension =
+            Path.GetExtension(component.File);
+
+        bool managed = extension == ".dll";
+
+        string interpreter;
+
+        if (extension == ".sh")
+        {
+            interpreter = "/system/bin/sh";
+        }
+        else if (managed)
+        {
+            interpreter = ManagedHost(
+                component.Manifest,
+                component.Root,
+                component.File);
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                "Only .sh and managed .dll " +
+                "components are supported.");
+        }
+
+        if (!File.Exists(interpreter))
+            throw new FileNotFoundException(
+                "Component host unavailable.",
+                interpreter);
+
+        List<string> command = new()
+        {
+            "tsnew",
+            interpreter
+        };
+
+        if (managed)
+            command.Add("exec");
+
+        command.Add(component.File);
+
+        for (int i = 4; i < args.Length; i++)
+            command.Add(args[i]);
+
+        Dictionary<string, string> environment = new()
+        {
+            ["EVIX_COMPONENT_ID"] =
+                component.Manifest.Id,
+
+            ["EVIX_COMPONENT_VERSION"] =
+                component.Manifest.Version,
+
+            ["EVIX_COMPONENT_ROOT"] =
+                component.Root,
+
+            ["EVIX_PACKAGE_ROOT"] =
+                store,
+
+            ["EVIX_COMPONENT_KIND"] =
+                managed ? "managed" : "shell"
+        };
+
+        Dictionary<string, string?> previous =
+            new(StringComparer.Ordinal);
+
+        foreach (var item in environment)
+        {
+            previous[item.Key] =
+                Environment.GetEnvironmentVariable(
+                    item.Key);
+        }
+
+        string previousDirectory =
+            Environment.CurrentDirectory;
+
+        try
+        {
+            foreach (var item in environment)
+            {
+                Environment.SetEnvironmentVariable(
+                    item.Key, item.Value);
+            }
+
+            Environment.CurrentDirectory =
+                component.Root;
+
+            return Terminal.SessionCommand(
+                command.ToArray(), output);
+        }
+        finally
+        {
+            Environment.CurrentDirectory =
+                previousDirectory;
+
+            foreach (var item in previous)
+            {
+                Environment.SetEnvironmentVariable(
+                    item.Key, item.Value);
+            }
+        }
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -1568,6 +1735,15 @@ internal static class Packages
 
         output.WriteLine(
             "epkg exec ID FILE [ARGS ...]");
+
+        output.WriteLine(
+            "epkg launch ID [ARGS ...]");
+
+        output.WriteLine(
+            "epkg session ID FILE [ARGS ...]");
+
+        output.WriteLine(
+            "epkg open ID [ARGS ...]");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
@@ -1626,6 +1802,22 @@ internal static class Packages
 
         switch (args[1])
         {
+            case "launch":
+                return ExecuteComponent(
+                    root,
+                    EntryArguments(root, args),
+                    output);
+
+            case "session":
+                return OpenComponentSession(
+                    root, args, output);
+
+            case "open":
+                return OpenComponentSession(
+                    root,
+                    EntryArguments(root, args),
+                    output);
+
             case "resolve":
             {
                 RequireArguments(args, 4);
