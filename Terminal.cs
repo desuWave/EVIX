@@ -947,6 +947,35 @@ internal sealed class Terminal : IDisposable
             }
         }
 
+        public void SendRaw(byte[] data)
+        {
+            if (Child.HasExited || stopping)
+                throw new InvalidOperationException(
+                    "Terminal process has exited.");
+
+            if (data.Length > 1024)
+                throw new ArgumentException(
+                    "Input exceeds 1024 bytes.");
+
+            if (data.Length != 0)
+                SendBytes(data);
+        }
+
+        public void SendText(string value)
+        {
+            SendRaw(Encoding.UTF8.GetBytes(value));
+        }
+
+        public void SendKey(string name)
+        {
+            string encoded;
+
+            lock (gate)
+                encoded = screen.EncodeKey(name);
+
+            SendRaw(Encoding.UTF8.GetBytes(encoded));
+        }
+
         public void SendLine(string value)
         {
             if (Child.HasExited)
@@ -1069,7 +1098,8 @@ internal sealed class Terminal : IDisposable
         return name is "tsnew" or "tslist" or
             "tssend" or "tsread" or "tsresize" or
             "tswait" or "tsclose" or
-            "tsscreen" or "tscell";
+            "tsscreen" or "tscell" or
+            "tstype" or "tskey" or "tsbytes";
     }
 
     private static Session FindSession(string[] args)
@@ -1132,6 +1162,38 @@ internal sealed class Terminal : IDisposable
 
             case "tsread":
                 FindSession(args).ReadOutput(output);
+
+                return 0;
+
+            case "tstype":
+                if (args.Length != 3)
+                    throw new ArgumentException(
+                        "Usage: tstype ID TEXT");
+
+                FindSession(args).SendText(args[2]);
+
+                return 0;
+
+            case "tskey":
+                if (args.Length != 3)
+                    throw new ArgumentException(
+                        "Usage: tskey ID KEY");
+
+                FindSession(args).SendKey(args[2]);
+
+                return 0;
+
+            case "tsbytes":
+                if (args.Length != 3)
+                    throw new ArgumentException(
+                        "Usage: tsbytes ID BASE64");
+
+                if (args[2].Length > 1368)
+                    throw new ArgumentException(
+                        "Encoded input is too large.");
+
+                FindSession(args).SendRaw(
+                    Convert.FromBase64String(args[2]));
 
                 return 0;
 

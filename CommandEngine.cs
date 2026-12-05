@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.1.3";
+    private const string Version = "0.1.4";
     private static int status;
     private static bool exiting;
 
@@ -855,11 +855,15 @@ internal static class CommandEngine
                         "mkdir touch run export unset env true " +
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
                         "tsnew tslist tssend tsread tsresize tswait tsclose " +
-                        "screen screenprobe tsscreen tscell");
+                        "screen screenprobe tsscreen tscell " +
+                        "tstype tskey tsbytes");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
 
+                case "tstype":
+                case "tskey":
+                case "tsbytes":
                 case "tsscreen":
                 case "tscell":
                 case "tsnew":

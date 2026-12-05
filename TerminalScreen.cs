@@ -1064,6 +1064,118 @@ internal sealed class TerminalScreen
         return 0;
     }
 
+    public string EncodeKey(string name)
+    {
+        name = name.ToUpperInvariant();
+
+        const string csi = "\u001b[";
+        const string ss3 = "\u001bO";
+
+        string cursor = ApplicationCursor
+            ? ss3 : csi;
+
+        if (name.StartsWith("CTRL+") &&
+            name.Length == 6)
+        {
+            char key = name[5];
+
+            if (key >= 'A' && key <= 'Z')
+                return ((char)(key - 'A' + 1))
+                    .ToString();
+
+            if (key >= '@' && key <= '_')
+                return ((char)(key & 31))
+                    .ToString();
+
+            if (key == '?')
+                return "\u007f";
+        }
+
+        if (name.StartsWith("ALT+") &&
+            name.Length == 5 &&
+            name[4] >= 32 &&
+            name[4] <= 126)
+        {
+            return "\u001b" +
+                char.ToLowerInvariant(name[4]);
+        }
+
+        if (name.Length == 3 &&
+            name.StartsWith("KP") &&
+            name[2] >= '0' &&
+            name[2] <= '9')
+        {
+            return ApplicationKeypad
+                ? ss3 + (char)('p' + name[2] - '0')
+                : name[2].ToString();
+        }
+
+        return name switch
+        {
+            "ESC" => "\u001b",
+            "ENTER" => "\r",
+            "TAB" => "\t",
+            "SHIFT+TAB" => csi + "Z",
+            "BACKSPACE" => "\u007f",
+            "SPACE" => " ",
+
+            "UP" => cursor + "A",
+            "DOWN" => cursor + "B",
+            "RIGHT" => cursor + "C",
+            "LEFT" => cursor + "D",
+            "HOME" => cursor + "H",
+            "END" => cursor + "F",
+
+            "INSERT" => csi + "2~",
+            "DELETE" => csi + "3~",
+            "PAGEUP" => csi + "5~",
+            "PAGEDOWN" => csi + "6~",
+
+            "F1" => ss3 + "P",
+            "F2" => ss3 + "Q",
+            "F3" => ss3 + "R",
+            "F4" => ss3 + "S",
+            "F5" => csi + "15~",
+            "F6" => csi + "17~",
+            "F7" => csi + "18~",
+            "F8" => csi + "19~",
+            "F9" => csi + "20~",
+            "F10" => csi + "21~",
+            "F11" => csi + "23~",
+            "F12" => csi + "24~",
+
+            "SHIFT+UP" => csi + "1;2A",
+            "SHIFT+DOWN" => csi + "1;2B",
+            "SHIFT+RIGHT" => csi + "1;2C",
+            "SHIFT+LEFT" => csi + "1;2D",
+
+            "ALT+UP" => csi + "1;3A",
+            "ALT+DOWN" => csi + "1;3B",
+            "ALT+RIGHT" => csi + "1;3C",
+            "ALT+LEFT" => csi + "1;3D",
+
+            "CTRL+UP" => csi + "1;5A",
+            "CTRL+DOWN" => csi + "1;5B",
+            "CTRL+RIGHT" => csi + "1;5C",
+            "CTRL+LEFT" => csi + "1;5D",
+
+            "KPENTER" => ApplicationKeypad
+                ? ss3 + "M" : "\r",
+
+            "KPDECIMAL" => ApplicationKeypad
+                ? ss3 + "n" : ".",
+
+            "KPPLUS" => ApplicationKeypad
+                ? ss3 + "k" : "+",
+
+            "KPMINUS" => ApplicationKeypad
+                ? ss3 + "m" : "-",
+
+            _ => throw new ArgumentException(
+                $"Unknown terminal key: {name}")
+        };
+    }
+
     public static int Probe(TextWriter output)
     {
         void Require(bool condition, string name)
@@ -1404,6 +1516,86 @@ internal sealed class TerminalScreen
         output.WriteLine(
             "EDITING_TRUECOLOR_RESPONSES=PASS");
 
+        TerminalScreen keyboard = new(3, 10);
+
+        Require(
+            keyboard.EncodeKey("UP") == "\u001b[A" &&
+            keyboard.EncodeKey("DOWN") == "\u001b[B" &&
+            keyboard.EncodeKey("RIGHT") == "\u001b[C" &&
+            keyboard.EncodeKey("LEFT") == "\u001b[D",
+            "normal cursor keys");
+
+        keyboard.Feed("\u001b[?1h");
+
+        Require(
+            keyboard.EncodeKey("UP") == "\u001bOA" &&
+            keyboard.EncodeKey("HOME") == "\u001bOH" &&
+            keyboard.EncodeKey("END") == "\u001bOF",
+            "application cursor keys");
+
+        keyboard.Feed("\u001b[?1l");
+
+        Require(
+            keyboard.EncodeKey("UP") == "\u001b[A",
+            "normal cursor mode restoration");
+
+        Require(
+            keyboard.EncodeKey("CTRL+C") == "\u0003" &&
+            keyboard.EncodeKey("CTRL+D") == "\u0004" &&
+            keyboard.EncodeKey("CTRL+Z") == "\u001a" &&
+            keyboard.EncodeKey("CTRL+@") == "\0",
+            "control key combinations");
+
+        Require(
+            keyboard.EncodeKey("ALT+A") == "\u001ba" &&
+            keyboard.EncodeKey("CTRL+LEFT") ==
+                "\u001b[1;5D",
+            "modified keys");
+
+        Require(
+            keyboard.EncodeKey("ENTER") == "\r" &&
+            keyboard.EncodeKey("TAB") == "\t" &&
+            keyboard.EncodeKey("BACKSPACE") == "\u007f" &&
+            keyboard.EncodeKey("ESC") == "\u001b",
+            "basic keyboard controls");
+
+        Require(
+            keyboard.EncodeKey("F1") == "\u001bOP" &&
+            keyboard.EncodeKey("F12") == "\u001b[24~",
+            "function keys");
+
+        Require(
+            keyboard.EncodeKey("KP2") == "2",
+            "numeric keypad mode");
+
+        keyboard.Feed("\u001b=");
+
+        Require(
+            keyboard.EncodeKey("KP2") == "\u001bOr" &&
+            keyboard.EncodeKey("KPENTER") == "\u001bOM",
+            "application keypad mode");
+
+        keyboard.Feed("\u001b>");
+
+        Require(
+            keyboard.EncodeKey("KP2") == "2",
+            "numeric keypad restoration");
+
+        bool rejected = false;
+
+        try
+        {
+            keyboard.EncodeKey("UNKNOWN_KEY");
+        }
+        catch (ArgumentException)
+        {
+            rejected = true;
+        }
+
+        Require(rejected,
+            "unknown key rejection");
+
+        output.WriteLine("KEYBOARD_REGRESSION=PASS");
         output.WriteLine("SCREEN_REGRESSION=PASS");
 
         return 0;
