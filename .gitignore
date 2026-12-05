@@ -3,3 +3,4 @@ obj/
 *.log
 test/*
 !test/scenario.evix
+!test/process.evix

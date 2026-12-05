@@ -1,0 +1,19 @@
+spawn /system/bin/sleep 120
+poll 1
+jobs
+kill 1
+reap
+poll 1
+echo "REMOVED_STATUS=$?"
+spawn /system/bin/sh -c 'exit 42'
+wait 2
+echo "WAIT_STATUS=$?"
+reap
+spawn /system/bin/sh -c 'exit 0'
+wait 3
+echo "SUCCESS_STATUS=$?"
+reap
+jobs
+spawn /system/bin/sleep 120 | cat
+echo "PIPELINE_REJECTED=$?"
+exit 0

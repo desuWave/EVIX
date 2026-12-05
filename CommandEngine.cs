@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.2";
+    private const string Version = "0.0.3";
     private static int status;
     private static bool exiting;
 
@@ -28,6 +28,18 @@ internal static class CommandEngine
     }
 
     public static int Main(string[] args)
+    {
+        try
+        {
+            return RunSession(args);
+        }
+        finally
+        {
+            ProcessJobs.CloseSession();
+        }
+    }
+
+    private static int RunSession(string[] args)
     {
         if (args.Length > 0)
         {
@@ -342,7 +354,8 @@ internal static class CommandEngine
             bool piped = i + 1 < job.Stages.Count;
 
             if (job.Stages.Count > 1 &&
-                args[0] is "cd" or "export" or "unset" or "exit")
+                (args[0] is "cd" or "export" or "unset" or "exit"
+                    || ProcessJobs.IsCommand(args[0])))
             {
                 throw new FormatException(
                     "State-changing command inside pipeline.");
@@ -392,13 +405,16 @@ internal static class CommandEngine
     {
         try
         {
+            if (ProcessJobs.IsCommand(args[0]))
+                return ProcessJobs.Execute(args, output);
+
             switch (args[0])
             {
                 case "help":
                     output.WriteLine(
                         "help version info pwd cd ls cat echo " +
                         "mkdir touch run export unset env true " +
-                        "false exit");
+                        "false exit spawn jobs poll wait kill reap");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
