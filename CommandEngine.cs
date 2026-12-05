@@ -6,7 +6,7 @@ namespace EVIX;
 
 internal static class CommandEngine
 {
-    private const string Version = "0.0.9";
+    private const string Version = "0.1.0";
     private static int status;
     private static bool exiting;
 
@@ -854,7 +854,8 @@ internal static class CommandEngine
                         "help version info pwd cd ls cat echo " +
                         "mkdir touch run export unset env true " +
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
-                        "tsnew tslist tssend tsread tsresize tswait tsclose");
+                        "tsnew tslist tssend tsread tsresize tswait tsclose " +
+                        "screen screenprobe");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
                     break;
@@ -877,6 +878,13 @@ internal static class CommandEngine
 
                 case "pty":
                     return Terminal.Probe(output);
+
+                case "screen":
+                    return TerminalScreen.Render(
+                        args, output);
+
+                case "screenprobe":
+                    return TerminalScreen.Probe(output);
 
                 case "version":
                     output.WriteLine($"EVIX.Android {Version}");

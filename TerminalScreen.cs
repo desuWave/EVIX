@@ -1,0 +1,814 @@
+using System.Text;
+
+namespace EVIX;
+
+internal sealed class TerminalScreen
+{
+    internal readonly record struct Cell(
+        Rune Symbol,
+        short Foreground,
+        short Background,
+        byte Attributes);
+
+    private readonly Cell[] cells;
+    private readonly Decoder decoder =
+        Encoding.UTF8.GetDecoder();
+
+    private readonly StringBuilder parameters = new();
+
+    public int Rows { get; }
+    public int Columns { get; }
+
+    public int Row { get; private set; }
+    public int Column { get; private set; }
+
+    public bool CursorVisible { get; private set; } = true;
+    public bool ApplicationCursor { get; private set; }
+    public bool ApplicationKeypad { get; private set; }
+
+    private int savedRow;
+    private int savedColumn;
+
+    private short foreground = -1;
+    private short background = -1;
+
+    private byte attributes;
+
+    private bool wrapPending;
+
+    private int state;
+
+    private char pendingSurrogate;
+
+    private Cell Blank =>
+        new(new Rune(' '), foreground,
+            background, attributes);
+
+    public TerminalScreen(int rows, int columns)
+    {
+        if (rows < 1 || rows > 256 ||
+            columns < 1 || columns > 512)
+        {
+            throw new ArgumentOutOfRangeException(
+                "Invalid screen dimensions.");
+        }
+
+        Rows = rows;
+        Columns = columns;
+
+        cells = new Cell[rows * columns];
+
+        Array.Fill(cells, Blank);
+    }
+
+    public Cell At(int row, int column) =>
+        cells[row * Columns + column];
+
+    public string Line(int row)
+    {
+        StringBuilder text = new();
+
+        for (int column = 0;
+             column < Columns; column++)
+        {
+            text.Append(
+                At(row, column).Symbol.ToString());
+        }
+
+        return text.ToString();
+    }
+
+    public void Feed(ReadOnlySpan<byte> bytes)
+    {
+        Span<char> decoded = stackalloc char[256];
+
+        while (!bytes.IsEmpty)
+        {
+            decoder.Convert(
+                bytes, decoded, false,
+                out int consumed,
+                out int produced,
+                out _);
+
+            for (int i = 0; i < produced; i++)
+                ConsumeCharacter(decoded[i]);
+
+            bytes = bytes[consumed..];
+        }
+    }
+
+    public void Feed(string text) =>
+        Feed(Encoding.UTF8.GetBytes(text));
+
+    private void ConsumeCharacter(char value)
+    {
+        if (pendingSurrogate != '\0')
+        {
+            char high = pendingSurrogate;
+            pendingSurrogate = '\0';
+
+            if (Rune.TryCreate(high, value, out Rune pair))
+            {
+                Consume(pair);
+                return;
+            }
+
+            Consume(Rune.ReplacementChar);
+        }
+
+        if (char.IsHighSurrogate(value))
+        {
+            pendingSurrogate = value;
+            return;
+        }
+
+        Consume(Rune.TryCreate(value, out Rune rune)
+            ? rune : Rune.ReplacementChar);
+    }
+
+    private void Move(int row, int column)
+    {
+        Row = Math.Clamp(row, 0, Rows - 1);
+        Column = Math.Clamp(column, 0, Columns - 1);
+        wrapPending = false;
+    }
+
+    private void NewLine()
+    {
+        wrapPending = false;
+
+        if (Row < Rows - 1)
+        {
+            Row++;
+            return;
+        }
+
+        Array.Copy(
+            cells, Columns,
+            cells, 0,
+            cells.Length - Columns);
+
+        Array.Fill(
+            cells, Blank,
+            cells.Length - Columns,
+            Columns);
+    }
+
+    private void ReverseIndex()
+    {
+        wrapPending = false;
+
+        if (Row > 0)
+        {
+            Row--;
+            return;
+        }
+
+        Array.Copy(
+            cells, 0,
+            cells, Columns,
+            cells.Length - Columns);
+
+        Array.Fill(cells, Blank, 0, Columns);
+    }
+
+    private void Put(Rune rune)
+    {
+        if (wrapPending)
+        {
+            Column = 0;
+            NewLine();
+        }
+
+        cells[Row * Columns + Column] =
+            new Cell(
+                rune,
+                foreground,
+                background,
+                attributes);
+
+        if (Column == Columns - 1)
+            wrapPending = true;
+        else
+            Column++;
+    }
+
+    private void Consume(Rune rune)
+    {
+        int value = rune.Value;
+
+        if (state == 3)
+        {
+            if (value == 7)
+                state = 0;
+            else if (value == 27)
+                state = 4;
+
+            return;
+        }
+
+        if (state == 4)
+        {
+            state = value == '\\' ? 0 : 3;
+            return;
+        }
+
+        if (value == 27)
+        {
+            state = 1;
+            parameters.Clear();
+            return;
+        }
+
+        if (value == 24 || value == 26)
+        {
+            state = 0;
+            parameters.Clear();
+            return;
+        }
+
+        if (state == 1)
+        {
+            state = 0;
+
+            switch (value)
+            {
+                case '[':
+                    parameters.Clear();
+                    state = 2;
+                    return;
+
+                case ']':
+                case 'P':
+                case '^':
+                case '_':
+                    state = 3;
+                    return;
+
+                case '(':
+                case ')':
+                case '*':
+                case '+':
+                case '#':
+                    state = 5;
+                    return;
+
+                case '7':
+                    savedRow = Row;
+                    savedColumn = Column;
+                    return;
+
+                case '8':
+                    Move(savedRow, savedColumn);
+                    return;
+
+                case 'D':
+                    NewLine();
+                    return;
+
+                case 'M':
+                    ReverseIndex();
+                    return;
+
+                case 'E':
+                    Column = 0;
+                    NewLine();
+                    return;
+
+                case '=':
+                    ApplicationKeypad = true;
+                    return;
+
+                case '>':
+                    ApplicationKeypad = false;
+                    return;
+
+                case 'c':
+                    Reset();
+                    return;
+            }
+
+            return;
+        }
+
+        if (state == 5)
+        {
+            state = 0;
+            return;
+        }
+
+        if (state == 6)
+        {
+            if (value >= 0x40 && value <= 0x7e)
+                state = 0;
+
+            return;
+        }
+
+        if (state == 2)
+        {
+            if (value >= 0x40 && value <= 0x7e)
+            {
+                state = 0;
+                ExecuteCsi((char)value);
+                parameters.Clear();
+            }
+            else if (value >= 0x20 &&
+                     value <= 0x3f &&
+                     parameters.Length < 128)
+            {
+                parameters.Append((char)value);
+            }
+            else
+            {
+                state = 6;
+                parameters.Clear();
+            }
+
+            return;
+        }
+
+        switch (value)
+        {
+            case 13:
+                Move(Row, 0);
+                return;
+
+            case 10:
+            case 11:
+            case 12:
+                NewLine();
+                return;
+
+            case 8:
+                Move(Row, Column - 1);
+                return;
+
+            case 9:
+                Move(Row,
+                    ((Column / 8) + 1) * 8);
+                return;
+        }
+
+        if (value >= 32 &&
+            value != 127 &&
+            !(value >= 128 && value <= 159))
+        {
+            Put(rune);
+        }
+    }
+
+    private void ExecuteCsi(char command)
+    {
+        string raw = parameters.ToString();
+
+        bool privateMode = raw.StartsWith('?');
+
+        if (privateMode)
+            raw = raw[1..];
+
+        string[] fields = raw.Split(';');
+
+        int[] values = new int[fields.Length];
+
+        for (int i = 0; i < fields.Length; i++)
+        {
+            if (fields[i].Length == 0)
+                continue;
+
+            if (!int.TryParse(fields[i], out int number) ||
+                number < 0 ||
+                number > 65535)
+            {
+                return;
+            }
+
+            values[i] = number;
+        }
+
+        int Value(int index, int fallback = 1)
+        {
+            return index < values.Length &&
+                   values[index] != 0
+                ? values[index] : fallback;
+        }
+
+        if (privateMode)
+        {
+            if (command is 'h' or 'l')
+            {
+                bool enabled = command == 'h';
+
+                foreach (int mode in values)
+                {
+                    if (mode == 1)
+                        ApplicationCursor = enabled;
+
+                    if (mode == 25)
+                        CursorVisible = enabled;
+                }
+            }
+
+            return;
+        }
+
+        int n = Value(0);
+
+        switch (command)
+        {
+            case 'A':
+                Move(Row - n, Column);
+                break;
+
+            case 'B':
+                Move(Row + n, Column);
+                break;
+
+            case 'C':
+                Move(Row, Column + n);
+                break;
+
+            case 'D':
+                Move(Row, Column - n);
+                break;
+
+            case 'E':
+                Move(Row + n, 0);
+                break;
+
+            case 'F':
+                Move(Row - n, 0);
+                break;
+
+            case 'G':
+                Move(Row, n - 1);
+                break;
+
+            case 'd':
+                Move(n - 1, Column);
+                break;
+
+            case 'H':
+            case 'f':
+                Move(n - 1, Value(1) - 1);
+                break;
+
+            case 'J':
+                EraseDisplay(values[0]);
+                break;
+
+            case 'K':
+                EraseLine(values[0]);
+                break;
+
+            case 'X':
+                Array.Fill(
+                    cells, Blank,
+                    Row * Columns + Column,
+                    Math.Min(n, Columns - Column));
+                break;
+
+            case 'm':
+                GraphicRendition(values);
+                break;
+
+            case 's':
+                savedRow = Row;
+                savedColumn = Column;
+                break;
+
+            case 'u':
+                Move(savedRow, savedColumn);
+                break;
+        }
+    }
+
+    private void EraseDisplay(int mode)
+    {
+        int cursor = Row * Columns + Column;
+
+        switch (mode)
+        {
+            case 0:
+                Array.Fill(
+                    cells, Blank, cursor,
+                    cells.Length - cursor);
+                break;
+
+            case 1:
+                Array.Fill(
+                    cells, Blank, 0, cursor + 1);
+                break;
+
+            case 2:
+                Array.Fill(cells, Blank);
+                break;
+        }
+    }
+
+    private void EraseLine(int mode)
+    {
+        int start = Row * Columns;
+
+        switch (mode)
+        {
+            case 0:
+                Array.Fill(
+                    cells, Blank,
+                    start + Column,
+                    Columns - Column);
+                break;
+
+            case 1:
+                Array.Fill(
+                    cells, Blank,
+                    start, Column + 1);
+                break;
+
+            case 2:
+                Array.Fill(
+                    cells, Blank,
+                    start, Columns);
+                break;
+        }
+    }
+
+    private void GraphicRendition(int[] values)
+    {
+        for (int i = 0; i < values.Length; i++)
+        {
+            int value = values[i];
+
+            switch (value)
+            {
+                case 0:
+                    foreground = background = -1;
+                    attributes = 0;
+                    break;
+
+                case 1:
+                    attributes |= 1;
+                    break;
+
+                case 4:
+                    attributes |= 2;
+                    break;
+
+                case 7:
+                    attributes |= 4;
+                    break;
+
+                case 22:
+                    attributes &= 0xfe;
+                    break;
+
+                case 24:
+                    attributes &= 0xfd;
+                    break;
+
+                case 27:
+                    attributes &= 0xfb;
+                    break;
+
+                case 39:
+                    foreground = -1;
+                    break;
+
+                case 49:
+                    background = -1;
+                    break;
+
+                case 38:
+                case 48:
+                    if (i + 1 >= values.Length)
+                        return;
+
+                    int mode = values[++i];
+
+                    if (mode == 5 &&
+                        i + 1 < values.Length)
+                    {
+                        int color = values[++i];
+
+                        if (color <= 255)
+                        {
+                            if (value == 38)
+                                foreground = (short)color;
+                            else
+                                background = (short)color;
+                        }
+                    }
+                    else if (mode == 2)
+                    {
+                        // Consume unsupported RGB values.
+                        i = Math.Min(
+                            i + 3, values.Length - 1);
+                    }
+                    else
+                    {
+                        return;
+                    }
+
+                    break;
+
+                default:
+                    if (value >= 30 && value <= 37)
+                        foreground = (short)(value - 30);
+
+                    if (value >= 40 && value <= 47)
+                        background = (short)(value - 40);
+
+                    if (value >= 90 && value <= 97)
+                        foreground = (short)(value - 82);
+
+                    if (value >= 100 && value <= 107)
+                        background = (short)(value - 92);
+
+                    break;
+            }
+        }
+    }
+
+    private void Reset()
+    {
+        foreground = background = -1;
+        attributes = 0;
+        CursorVisible = true;
+        ApplicationCursor = false;
+        ApplicationKeypad = false;
+        savedRow = savedColumn = 0;
+
+        Move(0, 0);
+
+        Array.Fill(cells, Blank);
+    }
+
+    public static int Render(
+        string[] args, TextWriter output)
+    {
+        if (args.Length != 4 ||
+            !int.TryParse(args[1], out int rows) ||
+            !int.TryParse(args[2], out int columns))
+        {
+            throw new ArgumentException(
+                "Usage: screen ROWS COLUMNS FILE");
+        }
+
+        TerminalScreen screen = new(rows, columns);
+
+        using FileStream file = File.OpenRead(args[3]);
+
+        byte[] buffer = new byte[4096];
+
+        int count;
+
+        while ((count = file.Read(buffer)) > 0)
+            screen.Feed(buffer.AsSpan(0, count));
+
+        for (int row = 0; row < rows; row++)
+            output.WriteLine(
+                screen.Line(row).TrimEnd());
+
+        return 0;
+    }
+
+    public static int Probe(TextWriter output)
+    {
+        void Require(bool condition, string name)
+        {
+            if (!condition)
+                throw new InvalidOperationException(name);
+
+            output.WriteLine($"PASS: {name}");
+        }
+
+        TerminalScreen screen = new(3, 10);
+
+        screen.Feed("HELLO");
+
+        Require(
+            screen.Line(0).StartsWith("HELLO"),
+            "plain text");
+
+        screen.Feed("\u001b[2;3H");
+        screen.Feed("X");
+
+        Require(
+            screen.At(1, 2).Symbol.Value == 'X',
+            "absolute cursor position");
+
+        screen.Feed("\u001b[1D");
+        screen.Feed("Y");
+
+        Require(
+            screen.At(1, 2).Symbol.Value == 'Y',
+            "relative cursor position");
+
+        screen.Feed("\u001b[2K");
+
+        Require(
+            screen.Line(1).Trim().Length == 0,
+            "erase line");
+
+        screen.Feed("\u001b[2J");
+
+        Require(
+            screen.Line(0).Trim().Length == 0,
+            "erase display");
+
+        Require(
+            screen.Row == 1 && screen.Column == 3,
+            "erase preserves cursor");
+
+        screen.Feed("\u001b[1;1H");
+        screen.Feed("\u001b[31;44;1;4mR");
+
+        Cell colored = screen.At(0, 0);
+
+        Require(
+            colored.Foreground == 1 &&
+            colored.Background == 4 &&
+            colored.Attributes == 3,
+            "SGR colors and attributes");
+
+        screen.Feed("\u001b[0mN");
+
+        Require(
+            screen.At(0, 1).Foreground == -1 &&
+            screen.At(0, 1).Attributes == 0,
+            "SGR reset");
+
+        screen.Feed("\u001b[38;5;202mZ");
+
+        Require(
+            screen.At(0, 2).Foreground == 202,
+            "indexed color");
+
+        screen.Feed("\u001b[?25l");
+
+        Require(!screen.CursorVisible,
+            "cursor visibility");
+
+        screen.Feed("\u001b[?25h\u001b[?1h\u001b=");
+
+        Require(
+            screen.CursorVisible &&
+            screen.ApplicationCursor &&
+            screen.ApplicationKeypad,
+            "terminal input modes");
+
+        screen.Feed("\u001b[3;4H\u001b7");
+        screen.Feed("\u001b[1;1H\u001b8");
+
+        Require(
+            screen.Row == 2 && screen.Column == 3,
+            "cursor save and restore");
+
+        screen.Feed("\u001bc");
+
+        screen.Feed("\u001b[");
+        screen.Feed("2;");
+        screen.Feed("2H");
+
+        Require(
+            screen.Row == 1 && screen.Column == 1,
+            "fragmented CSI");
+
+        byte[] utf8 = Encoding.UTF8.GetBytes("Ева");
+
+        foreach (byte value in utf8)
+            screen.Feed(new byte[] { value });
+
+        Require(
+            screen.Line(1).Contains("Ева"),
+            "fragmented UTF-8");
+
+        screen.Feed("\u001b]0;Hidden title\u0007");
+
+        Require(
+            !screen.Line(1).Contains("Hidden"),
+            "OSC isolation");
+
+        TerminalScreen scroll = new(2, 4);
+
+        scroll.Feed("AAAA\r\nBBBB\r\nCCCC");
+
+        Require(
+            scroll.Line(0) == "BBBB" &&
+            scroll.Line(1) == "CCCC",
+            "screen scrolling");
+
+        TerminalScreen wrap = new(2, 4);
+
+        wrap.Feed("ABCDE");
+
+        Require(
+            wrap.Line(0) == "ABCD" &&
+            wrap.Line(1) == "E   ",
+            "deferred line wrapping");
+
+        output.WriteLine("SCREEN_REGRESSION=PASS");
+
+        return 0;
+    }
+}
