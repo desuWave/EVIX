@@ -25,7 +25,8 @@ internal static class Packages
         string Id,
         string Version,
         long Size,
-        string Sha256);
+        string Sha256,
+        Dictionary<string, string>? Dependencies = null);
 
     private static readonly JsonSerializerOptions
         JsonOptions = new()
@@ -80,6 +81,72 @@ internal static class Packages
         }
     }
 
+    private const int DependencyLimit = 32;
+
+    private static void ValidateDependencies(
+        string id,
+        Dictionary<string, string>? dependencies)
+    {
+        if (dependencies is null)
+            return;
+
+        if (dependencies.Count > DependencyLimit)
+            throw new InvalidDataException(
+                "Too many package dependencies.");
+
+        foreach (var dependency in dependencies)
+        {
+            ValidateId(dependency.Key);
+            ValidateVersion(dependency.Value);
+
+            if (dependency.Key == id)
+                throw new InvalidDataException(
+                    "Self dependency is forbidden.");
+        }
+    }
+
+    private static Dictionary<string, string>?
+        ParseDependencies(string[] args)
+    {
+        if (args.Length == 6)
+            return null;
+
+        if (args.Length - 6 > DependencyLimit)
+            throw new ArgumentException(
+                "Too many package dependencies.");
+
+        Dictionary<string, string> dependencies =
+            new(StringComparer.Ordinal);
+
+        for (int i = 6; i < args.Length; i++)
+        {
+            string item = args[i];
+
+            int separator = item.IndexOf('=');
+
+            if (separator <= 0 ||
+                separator == item.Length - 1 ||
+                separator != item.LastIndexOf('='))
+            {
+                throw new ArgumentException(
+                    "Expected dependency ID=VERSION.");
+            }
+
+            string id = item[..separator];
+
+            string version = item[(separator + 1)..];
+
+            ValidateId(id);
+            ValidateVersion(version);
+
+            if (!dependencies.TryAdd(id, version))
+                throw new ArgumentException(
+                    $"Duplicate dependency: {id}");
+        }
+
+        return dependencies;
+    }
+
     private static void ValidateManifest(
         Manifest manifest)
     {
@@ -89,6 +156,9 @@ internal static class Packages
 
         ValidateId(manifest.Id);
         ValidateVersion(manifest.Version);
+
+        ValidateDependencies(
+            manifest.Id, manifest.Dependencies);
 
         if (manifest.Size < 0 ||
             manifest.Size > PayloadLimit)
@@ -241,17 +311,33 @@ internal static class Packages
 
         output.WriteLine(
             $"SHA256={manifest.Sha256}");
+
+        if (manifest.Dependencies is not null)
+        {
+            foreach (var dependency in
+                manifest.Dependencies.OrderBy(
+                    item => item.Key,
+                    StringComparer.Ordinal))
+            {
+                output.WriteLine(
+                    $"REQUIRES={dependency.Key} " +
+                    $"VERSION={dependency.Value}");
+            }
+        }
     }
 
     private static void Pack(
         string id,
         string version,
+        Dictionary<string, string>? dependencies,
         string sourcePath,
         string archivePath,
         TextWriter output)
     {
         ValidateId(id);
         ValidateVersion(version);
+
+        ValidateDependencies(id, dependencies);
 
         string target =
             Path.GetFullPath(archivePath);
@@ -304,7 +390,8 @@ internal static class Packages
                     id,
                     version,
                     actual.Size,
-                    actual.Digest);
+                    actual.Digest,
+                    dependencies);
 
                 ZipArchiveEntry metadata =
                     archive.CreateEntry(
@@ -381,6 +468,8 @@ internal static class Packages
             throw new InvalidDataException(
                 "EVP payload length mismatch.");
 
+        VerifyDependencies(root, manifest);
+
         string target = PackagePath(
             root, manifest.Id);
 
@@ -447,7 +536,140 @@ internal static class Packages
             $"INSTALLED={manifest.Id}");
     }
 
+    private static void VerifyDependencies(
+        string root, Manifest manifest)
+    {
+        HashSet<string> active =
+            new(StringComparer.Ordinal);
+
+        Dictionary<string, Manifest> checkedPackages =
+            new(StringComparer.Ordinal);
+
+        int inspected = 0;
+
+        void Visit(Manifest current, int depth)
+        {
+            if (depth > 64)
+                throw new InvalidDataException(
+                    "Dependency graph is too deep.");
+
+            if (!active.Add(current.Id))
+                throw new InvalidDataException(
+                    $"Dependency cycle: {current.Id}");
+
+            try
+            {
+                if (current.Dependencies is null)
+                    return;
+
+                foreach (var requirement in
+                    current.Dependencies)
+                {
+                    string id = requirement.Key;
+
+                    if (active.Contains(id))
+                        throw new InvalidDataException(
+                            $"Dependency cycle: {id}");
+
+                    if (checkedPackages.TryGetValue(
+                        id, out Manifest? known))
+                    {
+                        if (known.Version != requirement.Value)
+                        {
+                            throw new InvalidDataException(
+                                $"Dependency version mismatch: {id}; " +
+                                $"required={requirement.Value}; " +
+                                $"installed={known.Version}");
+                        }
+
+                        continue;
+                    }
+
+                    if (++inspected > 1024)
+                        throw new InvalidDataException(
+                            "Dependency graph exceeds its limit.");
+
+                    string directory =
+                        PackagePath(root, id);
+
+                    if (!Directory.Exists(directory))
+                        throw new InvalidDataException(
+                            $"Missing dependency: {id} " +
+                            $"{requirement.Value}");
+
+                    Manifest installed =
+                        InstalledManifest(directory, id);
+
+                    if (installed.Version != requirement.Value)
+                    {
+                        throw new InvalidDataException(
+                            $"Dependency version mismatch: {id}; " +
+                            $"required={requirement.Value}; " +
+                            $"installed={installed.Version}");
+                    }
+
+                    installed = VerifyPayload(
+                        directory, id);
+
+                    Visit(installed, depth + 1);
+
+                    checkedPackages.Add(id, installed);
+                }
+            }
+            finally
+            {
+                active.Remove(current.Id);
+            }
+        }
+
+        Visit(manifest, 0);
+    }
+
+    private static void RequireRemovable(
+        string root, string id)
+    {
+        foreach (string directory in
+            Directory.EnumerateDirectories(root))
+        {
+            string otherId =
+                Path.GetFileName(directory);
+
+            if (otherId == id ||
+                otherId.StartsWith('.'))
+            {
+                continue;
+            }
+
+            Manifest other =
+                InstalledManifest(directory, otherId);
+
+            if (other.Dependencies?.ContainsKey(id)
+                == true)
+            {
+                throw new InvalidOperationException(
+                    $"Package {id} is required by " +
+                    $"{other.Id} {other.Version}.");
+            }
+        }
+    }
+
     private static Manifest Verify(
+        string directory, string id)
+    {
+        Manifest manifest =
+            VerifyPayload(directory, id);
+
+        string root =
+            Path.GetDirectoryName(directory)
+            ?? throw new InvalidOperationException(
+                "Invalid package directory.");
+
+        VerifyDependencies(root, manifest);
+
+        return manifest;
+    }
+
+    private static Manifest VerifyPayload(
         string directory, string id)
     {
         Manifest manifest =
@@ -505,7 +727,8 @@ internal static class Packages
     private static void Help(TextWriter output)
     {
         output.WriteLine(
-            "epkg pack ID VERSION SOURCE ARCHIVE");
+            "epkg pack ID VERSION SOURCE ARCHIVE " +
+            "[ID=VERSION ...]");
 
         output.WriteLine(
             "epkg install ARCHIVE");
@@ -529,10 +752,16 @@ internal static class Packages
 
         if (args[1] == "pack")
         {
-            RequireArguments(args, 6);
+            if (args.Length < 6)
+                throw new ArgumentException(
+                    "Usage: epkg pack ID VERSION SOURCE " +
+                    "ARCHIVE [ID=VERSION ...]");
+
+            var dependencies = ParseDependencies(args);
 
             Pack(
                 args[2], args[3],
+                dependencies,
                 args[4], args[5],
                 output);
 
@@ -622,6 +851,8 @@ internal static class Packages
                 if (!Directory.Exists(directory))
                     throw new DirectoryNotFoundException(
                         "Package not installed.");
+
+                RequireRemovable(root, id);
 
                 Directory.Delete(
                     directory, true);
