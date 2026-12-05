@@ -1,0 +1,318 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace EVIX;
+
+internal sealed class Terminal : IDisposable
+{
+    private const int O_RDWR = 2;
+    private const int O_NOCTTY = 0x100;
+    private const int O_CLOEXEC = 0x80000;
+
+    private const uint TIOCGWINSZ = 0x5413;
+    private const uint TIOCSWINSZ = 0x5414;
+
+    private const short POLLIN = 0x001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowSize
+    {
+        public ushort Rows;
+        public ushort Columns;
+        public ushort XPixel;
+        public ushort YPixel;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollDescriptor
+    {
+        public int Fd;
+        public short Events;
+        public short Returned;
+    }
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int posix_openpt(int flags);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int grantpt(int fd);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int unlockpt(int fd);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int ptsname_r(
+        int fd, byte[] buffer, nuint length);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int open(
+        string path, int flags);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int isatty(int fd);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int ioctl(
+        int fd, nuint request, ref WindowSize size);
+
+    [DllImport("libc.so", SetLastError = true)]
+    private static extern int poll(
+        ref PollDescriptor descriptor,
+        nuint count, int timeout);
+
+    private readonly SafeFileHandle master;
+    private readonly SafeFileHandle slave;
+
+    public FileStream Master { get; }
+    public FileStream Slave { get; }
+    public string SlavePath { get; }
+
+    private static IOException Error(string operation)
+    {
+        return new IOException(
+            $"{operation}: errno={Marshal.GetLastPInvokeError()}");
+    }
+
+    private static int Check(int result, string operation)
+    {
+        if (result < 0)
+            throw Error(operation);
+
+        return result;
+    }
+
+    private static SafeFileHandle Own(int fd)
+    {
+        return new SafeFileHandle(
+            new IntPtr(fd), ownsHandle: true);
+    }
+
+    private static int Descriptor(SafeFileHandle handle)
+    {
+        return handle.DangerousGetHandle().ToInt32();
+    }
+
+    public Terminal()
+    {
+        master = Own(Check(
+            posix_openpt(
+                O_RDWR | O_NOCTTY | O_CLOEXEC),
+            "posix_openpt"));
+
+        SafeFileHandle? localSlave = null;
+        FileStream? localMasterStream = null;
+        FileStream? localSlaveStream = null;
+
+        try
+        {
+            int fd = Descriptor(master);
+
+            Check(grantpt(fd), "grantpt");
+            Check(unlockpt(fd), "unlockpt");
+
+            byte[] name = new byte[256];
+
+            int result = ptsname_r(
+                fd, name, (nuint)name.Length);
+
+            if (result != 0)
+                throw new IOException(
+                    $"ptsname_r: result={result}");
+
+            int end = Array.IndexOf(name, (byte)0);
+
+            if (end <= 0)
+                throw new IOException(
+                    "Invalid PTY slave path.");
+
+            SlavePath = Encoding.UTF8.GetString(
+                name, 0, end);
+
+            localSlave = Own(Check(
+                open(
+                    SlavePath,
+                    O_RDWR | O_NOCTTY | O_CLOEXEC),
+                "open PTY slave"));
+
+            localMasterStream = new FileStream(
+                master, FileAccess.ReadWrite, 1, false);
+
+            localSlaveStream = new FileStream(
+                localSlave, FileAccess.ReadWrite, 1, false);
+
+            slave = localSlave;
+            Master = localMasterStream;
+            Slave = localSlaveStream;
+        }
+        catch
+        {
+            localSlaveStream?.Dispose();
+            localMasterStream?.Dispose();
+            localSlave?.Dispose();
+            master.Dispose();
+            throw;
+        }
+    }
+
+    public bool IsTerminal =>
+        isatty(Descriptor(slave)) == 1;
+
+    public void Resize(ushort rows, ushort columns)
+    {
+        if (rows == 0 || columns == 0)
+            throw new ArgumentOutOfRangeException(
+                "Terminal dimensions must be positive.");
+
+        WindowSize size = new()
+        {
+            Rows = rows,
+            Columns = columns
+        };
+
+        Check(
+            ioctl(
+                Descriptor(master),
+                TIOCSWINSZ,
+                ref size),
+            "TIOCSWINSZ");
+    }
+
+    public (ushort Rows, ushort Columns) Size()
+    {
+        WindowSize size = new();
+
+        Check(
+            ioctl(
+                Descriptor(slave),
+                TIOCGWINSZ,
+                ref size),
+            "TIOCGWINSZ");
+
+        return (size.Rows, size.Columns);
+    }
+
+    private static void Send(
+        Stream stream, string text)
+    {
+        stream.Write(Encoding.UTF8.GetBytes(text));
+        stream.Flush();
+    }
+
+    private static void Receive(
+        SafeFileHandle handle,
+        Stream stream,
+        string expected)
+    {
+        byte[] buffer = new byte[256];
+
+        StringBuilder text = new();
+
+        long deadline =
+            Environment.TickCount64 + 3000;
+
+        while (Environment.TickCount64 < deadline)
+        {
+            PollDescriptor descriptor = new()
+            {
+                Fd = Descriptor(handle),
+                Events = POLLIN
+            };
+
+            int ready = Check(
+                poll(ref descriptor, 1, 200),
+                "poll");
+
+            if (ready == 0)
+                continue;
+
+            if ((descriptor.Returned & POLLIN) == 0)
+                throw new IOException(
+                    "Unexpected PTY event.");
+
+            int count = stream.Read(
+                buffer, 0, buffer.Length);
+
+            if (count == 0)
+                break;
+
+            text.Append(
+                Encoding.UTF8.GetString(
+                    buffer, 0, count));
+
+            if (text.ToString().Contains(
+                expected, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (text.Length > 4096)
+                break;
+        }
+
+        throw new IOException(
+            "PTY transfer verification failed.");
+    }
+
+    public static int Probe(TextWriter output)
+    {
+        using Terminal terminal = new();
+
+        output.WriteLine(
+            $"PTY_SLAVE={terminal.SlavePath}");
+
+        if (!terminal.IsTerminal)
+            throw new IOException(
+                "Slave is not a terminal.");
+
+        output.WriteLine("PTY_ISATTY=PASS");
+
+        terminal.Resize(24, 80);
+
+        if (terminal.Size() != (24, 80))
+            throw new IOException(
+                "Initial terminal dimensions differ.");
+
+        output.WriteLine("PTY_SIZE=24x80");
+
+        terminal.Resize(40, 120);
+
+        if (terminal.Size() != (40, 120))
+            throw new IOException(
+                "Terminal resize failed.");
+
+        output.WriteLine("PTY_RESIZE=40x120");
+
+        Send(
+            terminal.Master,
+            "EVIX_MASTER_TO_SLAVE\n");
+
+        Receive(
+            terminal.slave,
+            terminal.Slave,
+            "EVIX_MASTER_TO_SLAVE");
+
+        output.WriteLine("PTY_MASTER_TO_SLAVE=PASS");
+
+        Send(
+            terminal.Slave,
+            "EVIX_SLAVE_TO_MASTER\n");
+
+        Receive(
+            terminal.master,
+            terminal.Master,
+            "EVIX_SLAVE_TO_MASTER");
+
+        output.WriteLine("PTY_SLAVE_TO_MASTER=PASS");
+
+        return 0;
+    }
+
+    public void Dispose()
+    {
+        Slave.Dispose();
+        Master.Dispose();
+        slave.Dispose();
+        master.Dispose();
+    }
+}
