@@ -6,8 +6,8 @@ internal sealed class TerminalScreen
 {
     internal readonly record struct Cell(
         Rune Symbol,
-        short Foreground,
-        short Background,
+        int Foreground,
+        int Background,
         byte Attributes);
 
     private Cell[] cells;
@@ -29,8 +29,8 @@ internal sealed class TerminalScreen
     private int savedRow;
     private int savedColumn;
 
-    private short foreground = -1;
-    private short background = -1;
+    private int foreground = -1;
+    private int background = -1;
 
     private byte attributes;
 
@@ -55,8 +55,8 @@ internal sealed class TerminalScreen
     private int primaryTop;
     private int primaryBottom;
 
-    private short primaryForeground;
-    private short primaryBackground;
+    private int primaryForeground;
+    private int primaryBackground;
     private byte primaryAttributes;
 
     private bool primaryWrapPending;
@@ -65,6 +65,8 @@ internal sealed class TerminalScreen
         primaryCells is not null;
 
     private int state;
+
+    public Action<string>? Response { get; set; }
 
     private char pendingSurrogate;
 
@@ -660,6 +662,30 @@ internal sealed class TerminalScreen
                 break;
             }
 
+            case '@':
+                EditCharacters(n, true);
+                break;
+
+            case 'P':
+                EditCharacters(n, false);
+                break;
+
+            case 'L':
+                EditLines(n, true);
+                break;
+
+            case 'M':
+                EditLines(n, false);
+                break;
+
+            case 'S':
+                ScrollLines(n, true);
+                break;
+
+            case 'T':
+                ScrollLines(n, false);
+                break;
+
             case 'J':
                 EraseDisplay(values[0]);
                 break;
@@ -675,6 +701,16 @@ internal sealed class TerminalScreen
                     Math.Min(n, Columns - Column));
                 break;
 
+            case 'n':
+                if (values[0] == 5)
+                    Response?.Invoke("\u001b[0n");
+
+                if (values[0] == 6)
+                    Response?.Invoke(
+                        $"\u001b[{Row + 1};{Column + 1}R");
+
+                break;
+
             case 'm':
                 GraphicRendition(values);
                 break;
@@ -687,6 +723,120 @@ internal sealed class TerminalScreen
             case 'u':
                 Move(savedRow, savedColumn);
                 break;
+        }
+    }
+
+    private void EditCharacters(
+        int amount, bool insert)
+    {
+        int start = Row * Columns + Column;
+
+        int available = Columns - Column;
+
+        int n = Math.Min(amount, available);
+
+        int remaining = available - n;
+
+        if (insert)
+        {
+            Array.Copy(
+                cells, start,
+                cells, start + n,
+                remaining);
+
+            Array.Fill(
+                cells, Blank, start, n);
+        }
+        else
+        {
+            Array.Copy(
+                cells, start + n,
+                cells, start,
+                remaining);
+
+            Array.Fill(
+                cells, Blank,
+                start + remaining, n);
+        }
+
+        wrapPending = false;
+    }
+
+    private void EditLines(
+        int amount, bool insert)
+    {
+        if (Row < scrollTop || Row > Bottom)
+            return;
+
+        int available = Bottom - Row + 1;
+
+        int n = Math.Min(amount, available);
+
+        int start = Row * Columns;
+
+        int shift = n * Columns;
+
+        int remaining =
+            (available - n) * Columns;
+
+        if (insert)
+        {
+            Array.Copy(
+                cells, start,
+                cells, start + shift,
+                remaining);
+
+            Array.Fill(
+                cells, Blank, start, shift);
+        }
+        else
+        {
+            Array.Copy(
+                cells, start + shift,
+                cells, start,
+                remaining);
+
+            Array.Fill(
+                cells, Blank,
+                start + remaining, shift);
+        }
+
+        wrapPending = false;
+    }
+
+    private void ScrollLines(
+        int amount, bool upward)
+    {
+        int n = Math.Min(
+            amount, Bottom - scrollTop + 1);
+
+        int start = scrollTop * Columns;
+
+        int shift = n * Columns;
+
+        int remaining =
+            (Bottom - scrollTop + 1 - n) *
+            Columns;
+
+        if (upward)
+        {
+            Array.Copy(
+                cells, start + shift,
+                cells, start, remaining);
+
+            Array.Fill(
+                cells, Blank,
+                start + remaining, shift);
+        }
+        else
+        {
+            Array.Copy(
+                cells, start,
+                cells, start + shift,
+                remaining);
+
+            Array.Fill(
+                cells, Blank, start, shift);
         }
     }
 
@@ -807,7 +957,27 @@ internal sealed class TerminalScreen
                     }
                     else if (mode == 2)
                     {
-                        // Consume unsupported RGB values.
+                        if (i + 3 >= values.Length)
+                            return;
+
+                        int red = values[i + 1];
+                        int green = values[i + 2];
+                        int blue = values[i + 3];
+
+                        if (red <= 255 &&
+                            green <= 255 &&
+                            blue <= 255)
+                        {
+                            int color = 0x01000000 |
+                                (red << 16) |
+                                (green << 8) |
+                                blue;
+
+                            if (value == 38)
+                                foreground = color;
+                            else
+                                background = color;
+                        }
                         i = Math.Min(
                             i + 3, values.Length - 1);
                     }
@@ -1132,6 +1302,108 @@ internal sealed class TerminalScreen
             "enabled automatic wrapping");
 
         output.WriteLine("EXTENDED_SCREEN_REGRESSION=PASS");
+        TerminalScreen editing = new(3, 8);
+
+        editing.Feed("ABCDEFGH");
+        editing.Feed("\u001b[1;3H\u001b[2@");
+
+        Require(
+            editing.Line(0) == "AB  CDEF",
+            "insert characters");
+
+        editing.Feed("\u001b[2P");
+
+        Require(
+            editing.Line(0) == "ABCDEF  ",
+            "delete characters");
+
+        editing.Feed("\u001b[2;1H2222");
+        editing.Feed("\u001b[3;1H3333");
+        editing.Feed("\u001b[2;1H\u001b[L");
+
+        Require(
+            editing.Line(0) == "ABCDEF  " &&
+            editing.Line(1) == "        " &&
+            editing.Line(2) == "2222    ",
+            "insert lines");
+
+        editing.Feed("\u001b[M");
+
+        Require(
+            editing.Line(1) == "2222    " &&
+            editing.Line(2) == "        ",
+            "delete lines");
+
+        editing.Feed("\u001b[S");
+
+        Require(
+            editing.Line(0) == "2222    ",
+            "explicit scroll upward");
+
+        editing.Feed("\u001b[T");
+
+        Require(
+            editing.Line(0) == "        " &&
+            editing.Line(1) == "2222    ",
+            "explicit scroll downward");
+
+        TerminalScreen rgb = new(2, 8);
+
+        rgb.Feed(
+            "\u001b[38;2;18;52;86;" +
+            "48;2;171;205;239mX");
+
+        Cell rgbCell = rgb.At(0, 0);
+
+        Require(
+            rgbCell.Foreground == 0x01123456 &&
+            rgbCell.Background == 0x01abcdef,
+            "24-bit foreground and background");
+
+        rgb.Feed("\u001b[?1049h");
+        rgb.Feed("\u001b[38;2;1;2;3mY");
+        rgb.Feed("\u001b[?1049lZ");
+
+        Require(
+            rgb.At(0, 1).Foreground ==
+                0x01123456,
+            "TrueColor rendition restoration");
+
+        rgb.Feed("\u001b[39;49mN");
+
+        Require(
+            rgb.At(0, 2).Foreground == -1 &&
+            rgb.At(0, 2).Background == -1,
+            "TrueColor reset");
+
+        TerminalScreen reports = new(6, 12);
+
+        List<string> responses = new();
+
+        reports.Response = responses.Add;
+
+        reports.Feed("\u001b[5n");
+        reports.Feed("\u001b[3;7H");
+        reports.Feed("\u001b[");
+        reports.Feed("6n");
+
+        Require(
+            responses.Count == 2 &&
+            responses[0] == "\u001b[0n",
+            "device status response");
+
+        Require(
+            responses[1] == "\u001b[3;7R",
+            "cursor position response");
+
+        Require(
+            reports.Row == 2 &&
+            reports.Column == 6,
+            "response preserves cursor");
+
+        output.WriteLine(
+            "EDITING_TRUECOLOR_RESPONSES=PASS");
+
         output.WriteLine("SCREEN_REGRESSION=PASS");
 
         return 0;

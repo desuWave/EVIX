@@ -702,6 +702,8 @@ internal sealed class Terminal : IDisposable
         private readonly TerminalScreen screen =
             new(24, 80);
 
+        private readonly object inputGate = new();
+
         private readonly Thread reader;
         private readonly object gate = new();
 
@@ -750,6 +752,8 @@ internal sealed class Terminal : IDisposable
                     IsBackground = true,
                     Name = $"EVIX-PTY-{id}"
                 };
+
+                screen.Response = SendResponse;
 
                 reader.Start();
             }
@@ -925,6 +929,24 @@ internal sealed class Terminal : IDisposable
             }
         }
 
+        private void SendResponse(string response)
+        {
+            if (Child.HasExited || stopping)
+                return;
+
+            SendBytes(
+                Encoding.UTF8.GetBytes(response));
+        }
+
+        private void SendBytes(byte[] data)
+        {
+            lock (inputGate)
+            {
+                Pty.Master.Write(data);
+                Pty.Master.Flush();
+            }
+        }
+
         public void SendLine(string value)
         {
             if (Child.HasExited)
@@ -938,8 +960,8 @@ internal sealed class Terminal : IDisposable
                 throw new ArgumentException(
                     "Input exceeds 1024 bytes.");
 
-            Pty.Master.Write(data);
-            Pty.Master.Flush();
+            SendBytes(data);
+            // SendBytes flushes the input stream.
         }
 
         public void ReadOutput(TextWriter output)
