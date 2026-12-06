@@ -11,6 +11,9 @@
     <DebugSymbols>false</DebugSymbols>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="test/**/*.cs" />
+  </ItemGroup>
   <Target Name="BuildPtyLauncher"
           AfterTargets="Build"
           Inputs="$(MSBuildProjectDirectory)/pty-launch.c"

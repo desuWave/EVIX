@@ -1642,13 +1642,39 @@ internal static class Packages
 
         // Acquire every transitive lease while the
         // global store lock still protects resolution.
-        using IDisposable executionLease =
+        using ComponentLease executionLease =
             AcquireComponentLease(
                 store, component.Manifest);
 
         // Component leases now protect execution.
         // Independent package operations may proceed.
-        storeLock.Dispose();
+        string nativeHost = Path.Combine(
+            AppContext.BaseDirectory, "evix-pty");
+
+        if (!File.Exists(nativeHost))
+            throw new FileNotFoundException(
+                "Native execution supervisor unavailable.",
+                nativeHost);
+
+        string[] componentArguments =
+            start.ArgumentList.ToArray();
+
+        start.FileName = nativeHost;
+        start.ArgumentList.Clear();
+
+        start.ArgumentList.Add("--lease-run");
+        start.ArgumentList.Add(
+            Environment.ProcessId.ToString(
+                System.Globalization.CultureInfo.InvariantCulture));
+
+        foreach (string path in executionLease.Paths)
+            start.ArgumentList.Add(path);
+
+        start.ArgumentList.Add("--");
+        start.ArgumentList.Add(interpreter);
+
+        foreach (string argument in componentArguments)
+            start.ArgumentList.Add(argument);
 
         using System.Diagnostics.Process child =
             System.Diagnostics.Process.Start(start)
@@ -1657,6 +1683,19 @@ internal static class Packages
 
         try
         {
+            // Consume only the supervisor protocol line.
+            // Component stdout is forwarded unchanged.
+            if (child.StandardOutput.ReadLine() !=
+                "EVIX-LEASE-READY")
+            {
+                throw new InvalidOperationException(
+                    "Native execution supervisor not ready.");
+            }
+
+            // Native ownership is now established.
+            storeLock.Dispose();
+            executionLease.Dispose();
+
             char[] buffer = new char[4096];
 
             int received;
@@ -1747,6 +1786,9 @@ internal static class Packages
         private readonly List<FileStream>
             handles = new();
 
+        public IEnumerable<string> Paths =>
+            handles.Select(handle => handle.Name);
+
         public void Add(FileStream handle)
         {
             handles.Add(handle);
@@ -1761,7 +1803,7 @@ internal static class Packages
         }
     }
 
-    private static IDisposable AcquireComponentLease(
+    private static ComponentLease AcquireComponentLease(
         string root, Manifest manifest)
     {
         ComponentLease lease = new();
