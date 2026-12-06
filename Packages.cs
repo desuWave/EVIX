@@ -1954,11 +1954,42 @@ internal static class Packages
             Environment.CurrentDirectory =
                 component.Root;
 
-            return Terminal.OpenLeasedSession(
-                command.ToArray(),
-                output,
+            string nativeHost = Path.Combine(
+                AppContext.BaseDirectory, "evix-pty");
+
+            if (!File.Exists(nativeHost))
+                throw new FileNotFoundException(
+                    "Native terminal supervisor unavailable.",
+                    nativeHost);
+
+            ComponentLease lease =
                 AcquireComponentLease(
-                    store, component.Manifest));
+                    store, component.Manifest);
+
+            try
+            {
+                List<string> supervised = new()
+                {
+                    "tsnew",
+                    nativeHost,
+                    "--lease-tty",
+                    Environment.ProcessId.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture)
+                };
+
+                supervised.AddRange(lease.Paths);
+                supervised.Add("--");
+                supervised.AddRange(command.Skip(1));
+
+                return Terminal.OpenLeasedSession(
+                    supervised.ToArray(),
+                    output, lease);
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
         }
         finally
         {

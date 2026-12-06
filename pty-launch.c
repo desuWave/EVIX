@@ -19,6 +19,8 @@ static void fail(const char *operation)
 
 static int lease_run(int argc, char **argv)
 {
+    int terminal = strcmp(argv[1], "--lease-tty") == 0;
+
     if (argc < 6)
         return 2;
 
@@ -72,12 +74,27 @@ static int lease_run(int argc, char **argv)
     if ((long)getppid() != controller)
         return 126;
 
-    const char ready[] = "EVIX-LEASE-READY\n";
+    if (!terminal)
+    {
+        const char ready[] = "EVIX-LEASE-READY\n";
 
     if (write(STDOUT_FILENO,
               ready, sizeof(ready) - 1)
         != (ssize_t)(sizeof(ready) - 1))
         fail("lease readiness");
+
+    }
+
+    /*
+     * In a terminal, interactive signals should
+     * affect the component, not its lease owner.
+     */
+    if (terminal)
+    {
+        if (signal(SIGINT, SIG_IGN) == SIG_ERR ||
+            signal(SIGQUIT, SIG_IGN) == SIG_ERR)
+            fail("supervisor signals");
+    }
 
     pid_t supervisor = getpid();
 
@@ -98,6 +115,13 @@ static int lease_run(int argc, char **argv)
 
         if (getppid() != supervisor)
             _exit(126);
+
+        if (terminal)
+        {
+            if (signal(SIGINT, SIG_DFL) == SIG_ERR ||
+                signal(SIGQUIT, SIG_DFL) == SIG_ERR)
+                fail("component signals");
+        }
 
         execv(argv[separator + 1],
               argv + separator + 1);
@@ -127,7 +151,8 @@ static int lease_run(int argc, char **argv)
 int main(int argc, char **argv)
 {
     if (argc >= 2 &&
-        strcmp(argv[1], "--lease-run") == 0)
+        (strcmp(argv[1], "--lease-run") == 0 ||
+         strcmp(argv[1], "--lease-tty") == 0))
         return lease_run(argc, argv);
 
     if (argc < 3)
