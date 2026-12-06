@@ -2793,6 +2793,14 @@ internal static class Packages
                 root, args, output);
         }
 
+        if (args[2] == "plan")
+        {
+            PlanRepositoryComponent(
+                root, args, output);
+
+            return 0;
+        }
+
         bool find = args[2] == "find";
 
         if (!find && args[2] != "list")
@@ -3540,6 +3548,242 @@ internal static class Packages
         }
     }
 
+    private const int ResolutionDepthLimit = 64;
+
+    private sealed record PlanEntry(
+        RepositoryEntry Package,
+        bool Installed);
+
+    private sealed record RepositoryPlan(
+        PlanEntry[] Entries,
+        long ArchiveBytes,
+        int RequiredPackages);
+
+    private static RepositoryPlan ResolveRepositoryPlan(
+        string root,
+        RepositoryIndex index,
+        string id,
+        string version)
+    {
+        ValidateId(id);
+        ValidateVersion(version);
+
+        Dictionary<string, string> selected =
+            new(StringComparer.Ordinal);
+
+        HashSet<string> active =
+            new(StringComparer.Ordinal);
+
+        HashSet<string> completed =
+            new(StringComparer.Ordinal);
+
+        List<PlanEntry> order = new();
+
+        long archiveBytes = 0;
+        int requiredPackages = 0;
+
+        void Visit(
+            string component,
+            string requiredVersion,
+            int depth)
+        {
+            if (depth > ResolutionDepthLimit)
+                throw new InvalidDataException(
+                    "Dependency resolution depth exceeded.");
+
+            if (selected.TryGetValue(
+                component, out string? previous))
+            {
+                if (previous != requiredVersion)
+                {
+                    throw new InvalidOperationException(
+                        $"Repository version conflict: " +
+                        $"{component}; " +
+                        $"selected={previous}; " +
+                        $"required={requiredVersion}");
+                }
+            }
+            else
+            {
+                if (selected.Count >= RepositoryLimit)
+                    throw new InvalidDataException(
+                        "Dependency resolution limit exceeded.");
+
+                selected.Add(
+                    component, requiredVersion);
+            }
+
+            if (active.Contains(component))
+                throw new InvalidDataException(
+                    $"Repository dependency cycle: {component}");
+
+            if (completed.Contains(component))
+                return;
+
+            RepositoryEntry entry =
+                SelectRepositoryEntry(
+                    index, component, requiredVersion);
+
+            active.Add(component);
+
+            try
+            {
+                string directory =
+                    PackagePath(root, component);
+
+                bool installed =
+                    Directory.Exists(directory);
+
+                if (installed)
+                {
+                    RejectLink(directory);
+
+                    Manifest manifest =
+                        InstalledManifest(
+                            directory, component);
+
+                    if (manifest.Version !=
+                        requiredVersion)
+                    {
+                        throw new InvalidOperationException(
+                            $"Installed version conflict: " +
+                            $"{component}; " +
+                            $"required={requiredVersion}; " +
+                            $"installed={manifest.Version}");
+                    }
+
+                    if (!SameDependencies(
+                        manifest.Dependencies,
+                        entry.Dependencies))
+                    {
+                        throw new InvalidDataException(
+                            $"Installed dependency mismatch: " +
+                            $"{component}");
+                    }
+
+                    Verify(directory, component);
+                }
+                else if (File.Exists(directory))
+                {
+                    throw new InvalidDataException(
+                        $"Invalid package destination: " +
+                        $"{component}");
+                }
+
+                if (entry.Dependencies is not null)
+                {
+                    foreach (var dependency in
+                        entry.Dependencies.OrderBy(
+                            item => item.Key,
+                            StringComparer.Ordinal))
+                    {
+                        Visit(
+                            dependency.Key,
+                            dependency.Value,
+                            depth + 1);
+                    }
+                }
+
+                if (!installed)
+                {
+                    archiveBytes = checked(
+                        archiveBytes + entry.Size);
+
+                    requiredPackages++;
+                }
+
+                order.Add(
+                    new PlanEntry(entry, installed));
+
+                completed.Add(component);
+            }
+            finally
+            {
+                active.Remove(component);
+            }
+        }
+
+        Visit(id, version, 0);
+
+        return new RepositoryPlan(
+            order.ToArray(),
+            archiveBytes,
+            requiredPackages);
+    }
+
+    private static void DescribeRepositoryPlan(
+        RepositoryPlan plan,
+        TextWriter output)
+    {
+        int position = 0;
+
+        foreach (PlanEntry item in plan.Entries)
+        {
+            position++;
+
+            RepositoryEntry entry =
+                item.Package;
+
+            string action = item.Installed
+                ? "KEEP"
+                : "ACQUIRE";
+
+            output.WriteLine(
+                $"PLAN={position} " +
+                $"ID={entry.Id} " +
+                $"VERSION={entry.Version} " +
+                $"ACTION={action} " +
+                $"SIZE={entry.Size}");
+        }
+
+        output.WriteLine(
+            $"PLAN_PACKAGES={plan.Entries.Length}");
+
+        output.WriteLine(
+            $"PLAN_REQUIRED={plan.RequiredPackages}");
+
+        output.WriteLine(
+            $"PLAN_INSTALLED=" +
+            $"{plan.Entries.Length - plan.RequiredPackages}");
+
+        output.WriteLine(
+            $"PLAN_ARCHIVE_BYTES={plan.ArchiveBytes}");
+
+        output.WriteLine(
+            $"PLAN_PACKAGE_SIGNATURE_BYTES=" +
+            $"{plan.RequiredPackages * SignatureSize}");
+
+        output.WriteLine(
+            "PLAN_RESOLUTION=PASS");
+    }
+
+    private static void PlanRepositoryComponent(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 8);
+
+        RepositoryIndex index =
+            ReadRepositoryIndex(
+                root,
+                args[3],
+                args[4],
+                args[5]);
+
+        RepositoryPlan plan =
+            ResolveRepositoryPlan(
+                root, index, args[6], args[7]);
+
+        output.WriteLine(
+            $"REPOSITORY_PUBLISHER={index.Publisher}");
+
+        output.WriteLine(
+            "INDEX_AUTHENTICATED=PASS");
+
+        DescribeRepositoryPlan(plan, output);
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -3620,6 +3864,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo remote-install URL KEY_ID ID VERSION");
+
+        output.WriteLine(
+            "epkg repo plan INDEX KEY_ID SIGNATURE ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
