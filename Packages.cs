@@ -1565,7 +1565,8 @@ internal static class Packages
     private static int ExecuteComponent(
         string store,
         string[] args,
-        TextWriter output)
+        TextWriter output,
+        FileStream storeLock)
     {
         if (args.Length < 4)
             throw new ArgumentException(
@@ -1638,6 +1639,16 @@ internal static class Packages
 
         start.Environment["EVIX_PACKAGE_ROOT"] =
             store;
+
+        // Acquire every transitive lease while the
+        // global store lock still protects resolution.
+        using IDisposable executionLease =
+            AcquireComponentLease(
+                store, component.Manifest);
+
+        // Component leases now protect execution.
+        // Independent package operations may proceed.
+        storeLock.Dispose();
 
         using System.Diagnostics.Process child =
             System.Diagnostics.Process.Start(start)
@@ -6007,7 +6018,8 @@ internal static class Packages
                 return ExecuteComponent(
                     root,
                     EntryArguments(root, args),
-                    output);
+                    output,
+                    storeLock);
 
             case "session":
                 return OpenComponentSession(
@@ -6033,7 +6045,7 @@ internal static class Packages
 
             case "exec":
                 return ExecuteComponent(
-                    root, args, output);
+                    root, args, output, storeLock);
 
             case "repo":
                 return RepositoryCommand(
