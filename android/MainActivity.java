@@ -67,7 +67,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 006A");
+        subtitle.setText("Micro System | Android Host 006C2");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -149,6 +149,8 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
+        append("HOST_BUILD=006C2-R4");
+        append("HOST_VERSION=0.2.28-host.3");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
@@ -243,6 +245,49 @@ public final class MainActivity extends Activity {
             applyDisplayMode();
     }
 
+    @Override
+    protected void onStart() {
+        super.onStart();
+        VisionService.activityVisible = true;
+    }
+
+    @Override
+    protected void onStop() {
+        VisionService.activityVisible = false;
+        super.onStop();
+    }
+
+    @Override
+    protected void onActivityResult(
+        int request, int result,
+        android.content.Intent data) {
+
+        super.onActivityResult(request, result, data);
+
+        if (request != 989)
+            return;
+
+        if (result != RESULT_OK || data == null) {
+            append("EV_CONSENT_DENIED");
+            return;
+        }
+
+        try {
+            android.content.Intent service =
+                new android.content.Intent(
+                    this, VisionService.class);
+
+            service.putExtra("result", result);
+            service.putExtra("data", data);
+
+            startForegroundService(service);
+            append("EV_START_REQUEST_ACCEPTED");
+
+        } catch (Exception ex) {
+            append("EV_SERVICE_ERROR=" + ex);
+        }
+    }
+
     private int dp(int value) {
         return Math.round(value *
             getResources().getDisplayMetrics().density);
@@ -296,10 +341,53 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("ev")) {
+            append("ev start | ev status | ev stop");
+            return;
+        }
+
+        if (command.equals("ev status")) {
+            append(VisionService.status());
+            return;
+        }
+
+        if (command.equals("ev stop")) {
+            stopService(new android.content.Intent(
+                this, VisionService.class));
+            append("EV_STOP_REQUESTED");
+            return;
+        }
+
+        if (command.equals("ev start")) {
+
+            if (VisionService.active()) {
+                append("EV_ALREADY_ACTIVE");
+                return;
+            }
+
+            try {
+                android.media.projection.MediaProjectionManager
+                    manager = getSystemService(
+                        android.media.projection
+                            .MediaProjectionManager.class);
+
+                startActivityForResult(
+                    manager.createScreenCaptureIntent(), 989);
+
+                append("EV_CONSENT_REQUESTED");
+
+            } catch (Exception ex) {
+                append("EV_START_ERROR=" + ex);
+            }
+
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
                 append("selftest uname id pwd clear");
+                append("ev start|status|stop");
                 append("eim normal|status|navigation|full");
                 break;
 
