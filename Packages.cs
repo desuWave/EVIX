@@ -4152,6 +4152,392 @@ internal static class Packages
             output);
     }
 
+    private const string ProofFormat =
+        "EVIX-PROVENANCE-1";
+
+    private const int ProofLimit =
+        ManifestLimit + 4096;
+
+    private sealed record ProvenanceProof(
+        string Format,
+        string Publisher,
+        long ArchiveSize,
+        string ArchiveSha256,
+        Manifest Component);
+
+    private static string StreamDigest(Stream stream)
+    {
+        stream.Position = 0;
+
+        string digest =
+            Convert.ToHexString(
+                SHA256.HashData(stream))
+            .ToLowerInvariant();
+
+        stream.Position = 0;
+
+        return digest;
+    }
+
+    private static Manifest ReadProofArchive(
+        Stream snapshot)
+    {
+        snapshot.Position = 0;
+
+        using ZipArchive archive = new(
+            snapshot,
+            ZipArchiveMode.Read,
+            leaveOpen: true);
+
+        Dictionary<string, ZipArchiveEntry> entries =
+            new(StringComparer.Ordinal);
+
+        foreach (ZipArchiveEntry entry in
+            archive.Entries)
+        {
+            if (entries.Count >= FileLimit + 1 ||
+                !entries.TryAdd(
+                    entry.FullName, entry))
+            {
+                throw new InvalidDataException(
+                    "Invalid archive entry inventory.");
+            }
+        }
+
+        if (!entries.TryGetValue(
+            ManifestName, out ZipArchiveEntry? metadata) ||
+            metadata.Length > ManifestLimit)
+        {
+            throw new InvalidDataException(
+                "Invalid provenance archive manifest.");
+        }
+
+        Manifest manifest;
+
+        using (Stream source = metadata.Open())
+        {
+            manifest = ReadManifest(source);
+        }
+
+        if (manifest.Format == Format)
+        {
+            if (entries.Count != 2 ||
+                !entries.TryGetValue(
+                    PayloadName,
+                    out ZipArchiveEntry? payload) ||
+                payload.Length != manifest.Size)
+            {
+                throw new InvalidDataException(
+                    "Invalid provenance payload.");
+            }
+
+            using Stream source = payload.Open();
+
+            RequireIntegrity(
+                manifest,
+                CopyPayload(source, Stream.Null));
+        }
+        else
+        {
+            FileRecord[] files = manifest.Files!;
+
+            if (entries.Count != files.Length + 1)
+                throw new InvalidDataException(
+                    "Invalid provenance file inventory.");
+
+            foreach (FileRecord record in files)
+            {
+                if (!entries.TryGetValue(
+                    TreeName + "/" + record.Path,
+                    out ZipArchiveEntry? entry) ||
+                    entry.Length != record.Size)
+                {
+                    throw new InvalidDataException(
+                        "Invalid provenance file entry.");
+                }
+
+                using Stream source = entry.Open();
+
+                var actual =
+                    CopyPayload(source, Stream.Null);
+
+                if (actual.Size != record.Size ||
+                    actual.Digest != record.Sha256)
+                {
+                    throw new InvalidDataException(
+                        "Provenance file integrity mismatch.");
+                }
+            }
+        }
+
+        return manifest;
+    }
+
+    private static void ValidateProof(
+        ProvenanceProof proof)
+    {
+        if (proof.Format != ProofFormat)
+            throw new InvalidDataException(
+                "Unsupported provenance format.");
+
+        ValidateKeyId(proof.Publisher);
+
+        if (proof.ArchiveSize <= 0 ||
+            proof.ArchiveSize > SignedArchiveLimit ||
+            proof.ArchiveSha256 is null ||
+            !Regex.IsMatch(
+                proof.ArchiveSha256,
+                @"\A[0-9a-f]{64}\z") ||
+            proof.Component is null)
+        {
+            throw new InvalidDataException(
+                "Invalid provenance proof.");
+        }
+
+        ValidateManifest(proof.Component);
+    }
+
+    private static bool SameManifest(
+        Manifest first, Manifest second)
+    {
+        if (first.Format != second.Format ||
+            first.Id != second.Id ||
+            first.Version != second.Version ||
+            first.Size != second.Size ||
+            first.Sha256 != second.Sha256 ||
+            !SameDependencies(
+                first.Dependencies,
+                second.Dependencies))
+        {
+            return false;
+        }
+
+        if (first.Files is null ||
+            second.Files is null)
+        {
+            return first.Files is null &&
+                   second.Files is null;
+        }
+
+        return first.Files.SequenceEqual(
+            second.Files);
+    }
+
+    private static void CreateProvenanceProof(
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 6);
+
+        string archivePath =
+            Path.GetFullPath(args[2]);
+
+        string proofPath =
+            Path.GetFullPath(args[4]);
+
+        string signaturePath =
+            Path.GetFullPath(args[5]);
+
+        if (proofPath == signaturePath ||
+            File.Exists(proofPath) ||
+            Directory.Exists(proofPath) ||
+            File.Exists(signaturePath) ||
+            Directory.Exists(signaturePath))
+        {
+            throw new IOException(
+                "Provenance destination already exists.");
+        }
+
+        RejectLink(archivePath);
+
+        using ECDsa key =
+            ReadSigningKey(args[3], true);
+
+        using FileStream source =
+            OpenSignedArchive(archivePath);
+
+        // A private temporary snapshot binds archive
+        // inspection and hashing to identical bytes.
+
+        string temporary = Path.Combine(
+            Path.GetTempPath(),
+            ".evix-proof-" +
+            Guid.NewGuid().ToString("N"));
+
+        FileStreamOptions options = new()
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            Share = FileShare.None,
+            Options = FileOptions.DeleteOnClose
+        };
+
+        if (OperatingSystem.IsLinux() ||
+            OperatingSystem.IsAndroid())
+        {
+            options.UnixCreateMode =
+                UnixFileMode.UserRead |
+                UnixFileMode.UserWrite;
+        }
+
+        using FileStream snapshot =
+            new(temporary, options);
+
+        CopyRepositoryArchive(
+            source, snapshot, source.Length);
+
+        Manifest manifest =
+            ReadProofArchive(snapshot);
+
+        ProvenanceProof proof = new(
+            ProofFormat,
+            KeyFingerprint(key),
+            snapshot.Length,
+            StreamDigest(snapshot),
+            manifest);
+
+        ValidateProof(proof);
+
+        byte[] data =
+            JsonSerializer.SerializeToUtf8Bytes(
+                proof, JsonOptions);
+
+        if (data.Length > ProofLimit)
+            throw new InvalidDataException(
+                "Provenance proof exceeds size limit.");
+
+        byte[] signature = key.SignData(
+            data,
+            HashAlgorithmName.SHA256,
+            SignatureFormat);
+
+        if (signature.Length != SignatureSize)
+            throw new CryptographicException(
+                "Invalid provenance signature size.");
+
+        WriteNewFile(proofPath, data);
+
+        try
+        {
+            WriteNewFile(signaturePath, signature);
+        }
+        catch
+        {
+            File.Delete(proofPath);
+            throw;
+        }
+
+        output.WriteLine(
+            $"PROOF_COMPONENT={manifest.Id} " +
+            $"VERSION={manifest.Version}");
+
+        output.WriteLine(
+            $"PROOF_PUBLISHER={proof.Publisher}");
+
+        output.WriteLine(
+            $"PROOF_ARCHIVE_SHA256={proof.ArchiveSha256}");
+
+        output.WriteLine(
+            $"PROOF_BYTES={data.Length}");
+
+        output.WriteLine(
+            $"PROOF_SIGNATURE_BYTES={signature.Length}");
+
+        output.WriteLine("PROOF_CREATION=PASS");
+    }
+
+    private static ProvenanceProof ReadProvenanceProof(
+        string root,
+        string proofPath,
+        string publisher,
+        string signaturePath)
+    {
+        using ECDsa key =
+            TrustedKey(root, publisher);
+
+        RejectLink(proofPath);
+        RejectLink(signaturePath);
+
+        byte[] data =
+            ReadBoundedFile(proofPath, ProofLimit);
+
+        byte[] signature =
+            ReadBoundedFile(
+                signaturePath, SignatureSize);
+
+        if (signature.Length != SignatureSize ||
+            !key.VerifyData(
+                data,
+                signature,
+                HashAlgorithmName.SHA256,
+                SignatureFormat))
+        {
+            throw new CryptographicException(
+                "Provenance signature verification failed.");
+        }
+
+        ProvenanceProof proof =
+            JsonSerializer.Deserialize<ProvenanceProof>(
+                data, JsonOptions)
+            ?? throw new InvalidDataException(
+                "Missing provenance proof.");
+
+        ValidateProof(proof);
+
+        if (proof.Publisher != publisher)
+            throw new CryptographicException(
+                "Provenance publisher identity mismatch.");
+
+        return proof;
+    }
+
+    private static void VerifyInstalledProvenance(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 6);
+
+        string id = args[2];
+
+        ValidateId(id);
+
+        ProvenanceProof proof =
+            ReadProvenanceProof(
+                root, args[3], args[4], args[5]);
+
+        string directory = PackagePath(root, id);
+
+        RejectLink(directory);
+
+        RejectLink(
+            Path.Combine(directory, ManifestName));
+
+        Manifest installed =
+            Verify(directory, id);
+
+        if (!SameManifest(
+            installed, proof.Component))
+        {
+            throw new InvalidDataException(
+                "Installed provenance manifest mismatch.");
+        }
+
+        output.WriteLine(
+            $"PROVENANCE_COMPONENT={id} " +
+            $"VERSION={installed.Version}");
+
+        output.WriteLine(
+            $"PROVENANCE_PUBLISHER={proof.Publisher}");
+
+        output.WriteLine(
+            $"PROVENANCE_ARCHIVE_SHA256=" +
+            proof.ArchiveSha256);
+
+        output.WriteLine(
+            "PROVENANCE_VERIFICATION=PASS");
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -4244,6 +4630,12 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo remote-install-tree URL KEY_ID ID VERSION");
+
+        output.WriteLine(
+            "epkg proof-create ARCHIVE PRIVATE PROOF SIGNATURE");
+
+        output.WriteLine(
+            "epkg provenance ID PROOF KEY_ID SIGNATURE");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
@@ -4357,6 +4749,15 @@ internal static class Packages
                     args[2], args[3], args[4],
                     output);
 
+                return 0;
+
+            case "proof-create":
+                CreateProvenanceProof(args, output);
+                return 0;
+
+            case "provenance":
+                VerifyInstalledProvenance(
+                    root, args, output);
                 return 0;
 
             case "install-signed":
