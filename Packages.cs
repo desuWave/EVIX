@@ -191,16 +191,88 @@ internal static class Packages
         }
     }
 
+    private const int DefaultStoreLockTimeout = 5000;
+    private const int MaximumStoreLockTimeout = 60000;
+
+    private static int StoreLockTimeout()
+    {
+        string? value = Environment.GetEnvironmentVariable(
+            "EVIX_STORE_LOCK_TIMEOUT_MS");
+
+        if (value is null)
+            return DefaultStoreLockTimeout;
+
+        if (!int.TryParse(
+                value,
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out int timeout) ||
+            timeout < 0 ||
+            timeout > MaximumStoreLockTimeout)
+        {
+            throw new ArgumentException(
+                "Invalid EVIX_STORE_LOCK_TIMEOUT_MS.");
+        }
+
+        return timeout;
+    }
+
+    private static bool IsStoreLockContention(IOException error)
+    {
+        int code = error.HResult & 0xffff;
+
+        // EAGAIN/EWOULDBLOCK and sharing/lock violations.
+        // Other I/O errors must propagate immediately.
+        return code is 11 or 32 or 33;
+    }
+
     private static FileStream LockStore(
         string root)
     {
-        Directory.CreateDirectory(root);
+        int timeout = StoreLockTimeout();
 
-        return new FileStream(
-            Path.Combine(root, ".lock"),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
+        Directory.CreateDirectory(root);
+        RejectLink(root);
+
+        string path = Path.Combine(root, ".lock");
+
+        var elapsed =
+            System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
+        {
+            if (TransactionEntryExists(path))
+            {
+                RejectLink(path);
+
+                if (Directory.Exists(path))
+                    throw new InvalidDataException(
+                        "Invalid store lock path.");
+            }
+
+            try
+            {
+                return new FileStream(
+                    path,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None);
+            }
+            catch (IOException error)
+                when (IsStoreLockContention(error))
+            {
+                long remaining =
+                    timeout - elapsed.ElapsedMilliseconds;
+
+                if (remaining <= 0)
+                    throw new InvalidOperationException(
+                        $"Store lock timeout: {timeout} ms.",
+                        error);
+
+                System.Threading.Thread.Sleep(
+                    (int)Math.Min(50L, remaining));
+            }
+        }
     }
 
     private static string PackagePath(
