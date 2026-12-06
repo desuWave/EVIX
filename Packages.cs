@@ -5531,6 +5531,63 @@ internal static class Packages
             @"[0-9a-f]{32}\z");
     }
 
+    private static void CollectRevisionTemporaries(
+        string root,
+        List<string> paths)
+    {
+        string revisions =
+            Path.Combine(root, ".revisions");
+
+        if (!TransactionEntryExists(revisions))
+            return;
+
+        RejectLink(revisions);
+
+        if (!Directory.Exists(revisions))
+            throw new InvalidDataException(
+                "Invalid repository revision directory.");
+
+        foreach (string publisher in
+            Directory.EnumerateFileSystemEntries(revisions))
+        {
+            string identity =
+                Path.GetFileName(publisher);
+
+            if (!Regex.IsMatch(
+                    identity, @"\A[0-9a-f]{64}\z"))
+            {
+                continue;
+            }
+
+            RejectLink(publisher);
+
+            if (!Directory.Exists(publisher))
+                throw new InvalidDataException(
+                    "Invalid publisher revision directory.");
+
+            foreach (string path in
+                Directory.EnumerateFileSystemEntries(publisher))
+            {
+                string name = Path.GetFileName(path);
+
+                if (!Regex.IsMatch(
+                        name,
+                        @"\A\.revision-[0-9a-f]{32}\z"))
+                {
+                    continue;
+                }
+
+                RejectLink(path);
+
+                if (Directory.Exists(path))
+                    throw new InvalidDataException(
+                        "Invalid revision temporary file.");
+
+                paths.Add(path);
+            }
+        }
+    }
+
     private static List<string> RecoveryTemporaries(
         string root)
     {
@@ -5593,6 +5650,8 @@ internal static class Packages
 
         List<string> temporaries =
             RecoveryTemporaries(root);
+
+        CollectRevisionTemporaries(root, temporaries);
 
         // Validate every destination before mutation.
         if (journal is not null)
