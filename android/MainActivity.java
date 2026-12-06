@@ -149,8 +149,8 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006C4A");
-        append("HOST_VERSION=0.2.28-host.4");
+        append("HOST_BUILD=006C4B");
+        append("HOST_VERSION=0.2.28-host.5");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
@@ -392,6 +392,64 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void startCameraSensor(String command) {
+
+        if (CameraService.active()) {
+            append("EV_CAMERA_ALREADY_ACTIVE");
+            append("Use ev camera stop before restarting");
+            return;
+        }
+
+        if (!cameraPermitted()) {
+            append("EV_CAMERA_PERMISSION_REQUIRED");
+            append("Use ev camera permit");
+            return;
+        }
+
+        if (!VisionService.activityVisible) {
+            append("EV_CAMERA_VISIBLE_ACTIVITY_REQUIRED");
+            return;
+        }
+
+        try {
+            String[] parts = command.trim().split("\\s+");
+
+            if (parts.length != 4 &&
+                parts.length != 7) {
+
+                append("Usage: ev camera start ID [WIDTH HEIGHT FPS]");
+                return;
+            }
+
+            String id = parts[3];
+
+            int width = parts.length == 7 ?
+                Integer.parseInt(parts[4]) : 320;
+
+            int height = parts.length == 7 ?
+                Integer.parseInt(parts[5]) : 240;
+
+            int fps = parts.length == 7 ?
+                Integer.parseInt(parts[6]) : 5;
+
+            android.content.Intent service =
+                new android.content.Intent(
+                    this, CameraService.class);
+
+            service.putExtra("camera", id);
+            service.putExtra("width", width);
+            service.putExtra("height", height);
+            service.putExtra("fps", fps);
+
+            startForegroundService(service);
+
+            append("EV_CAMERA_START_REQUESTED");
+
+        } catch (Exception ex) {
+            append("EV_CAMERA_START_ERROR=" + ex);
+        }
+    }
+
     private int dp(int value) {
         return Math.round(value *
             getResources().getDisplayMetrics().density);
@@ -491,6 +549,8 @@ public final class MainActivity extends Activity {
             append("EV_CAMERA_PERMISSION=" +
                 (cameraPermitted() ? "GRANTED" : "NOT_GRANTED"));
             append("ev camera list | ev camera permit");
+            append("ev camera start ID [W H FPS]");
+            append("ev camera status | ev camera stop");
             return;
         }
 
@@ -513,12 +573,34 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("ev camera status")) {
+            append(CameraService.status());
+            return;
+        }
+
+        if (command.equals("ev camera stop")) {
+            stopService(new android.content.Intent(
+                this, CameraService.class));
+
+            append("EV_CAMERA_STOP_REQUESTED");
+            return;
+        }
+
+        if (command.equals("ev camera start") ||
+            command.startsWith("ev camera start ")) {
+
+            startCameraSensor(command);
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
                 append("selftest uname id pwd clear");
                 append("ev start|status|stop");
                 append("ev camera | list | permit");
+                append("ev camera start ID [W H FPS]");
+                append("ev camera status|stop");
                 append("eim normal|status|navigation|full");
                 break;
 

@@ -25,7 +25,8 @@ javac -encoding UTF-8 \
     -classpath "$ANDROID_JAR" \
     -d "$work/classes" \
     android/MainActivity.java \
-    android/VisionService.java
+    android/VisionService.java \
+    android/CameraService.java
 
 echo "JAVA_HOST_COMPILE=PASS"
 
@@ -122,7 +123,7 @@ echo "=== SIGN APK ==="
 
 mkdir -p bin/android
 
-apk="$PWD/bin/android/EVIX.Android-0.2.28-host.4.apk"
+apk="$PWD/bin/android/EVIX.Android-0.2.28-host.5.apk"
 
 apksigner sign \
     --ks "$key" \
