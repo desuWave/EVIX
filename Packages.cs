@@ -727,7 +727,8 @@ internal static class Packages
         string root,
         ZipArchive archive,
         Manifest manifest,
-        TextWriter output)
+        TextWriter output,
+        Action<string>? prepareStage = null)
     {
         FileRecord[] files = manifest.Files!;
 
@@ -829,6 +830,8 @@ internal static class Packages
 
                 metadata.Flush(true);
             }
+
+            prepareStage?.Invoke(stage);
 
             Directory.Move(stage, target);
         }
@@ -1004,7 +1007,8 @@ internal static class Packages
     private static void InstallArchive(
         string root,
         Stream file,
-        TextWriter output)
+        TextWriter output,
+        Action<string>? prepareStage = null)
     {
         using ZipArchive archive = new(
             file, ZipArchiveMode.Read);
@@ -1027,7 +1031,8 @@ internal static class Packages
         {
             InstallDirectory(
                 root, archive,
-                initialManifest, output);
+                initialManifest, output,
+                prepareStage);
 
             return;
         }
@@ -1119,6 +1124,8 @@ internal static class Packages
 
                 manifestFile.Flush(true);
             }
+
+            prepareStage?.Invoke(stage);
 
             Directory.Move(stage, target);
         }
@@ -4465,6 +4472,16 @@ internal static class Packages
             ReadBoundedFile(
                 signaturePath, SignatureSize);
 
+        return AuthenticateProof(
+            key, publisher, data, signature);
+    }
+
+    private static ProvenanceProof AuthenticateProof(
+        ECDsa key,
+        string publisher,
+        byte[] data,
+        byte[] signature)
+    {
         if (signature.Length != SignatureSize ||
             !key.VerifyData(
                 data,
@@ -4536,6 +4553,145 @@ internal static class Packages
 
         output.WriteLine(
             "PROVENANCE_VERIFICATION=PASS");
+    }
+
+    private const string StoredProofName =
+        "provenance.evpp";
+
+    private const string StoredProofSignatureName =
+        "provenance.evpp.sig";
+
+    private static void InstallWithProvenance(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 6);
+
+        using ECDsa key =
+            TrustedKey(root, args[4]);
+
+        RejectLink(args[2]);
+        RejectLink(args[3]);
+        RejectLink(args[5]);
+
+        byte[] data =
+            ReadBoundedFile(args[3], ProofLimit);
+
+        byte[] signature =
+            ReadBoundedFile(args[5], SignatureSize);
+
+        ProvenanceProof proof =
+            AuthenticateProof(
+                key, args[4], data, signature);
+
+        using FileStream source =
+            OpenSignedArchive(args[2]);
+
+        if (source.Length != proof.ArchiveSize)
+            throw new InvalidDataException(
+                "Provenance archive size mismatch.");
+
+        RejectLink(root);
+
+        string temporary = Path.Combine(
+            root,
+            ".proof-" +
+            Guid.NewGuid().ToString("N"));
+
+        FileStreamOptions options = new()
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            Share = FileShare.None,
+            Options = FileOptions.DeleteOnClose
+        };
+
+        if (OperatingSystem.IsLinux() ||
+            OperatingSystem.IsAndroid())
+        {
+            options.UnixCreateMode =
+                UnixFileMode.UserRead |
+                UnixFileMode.UserWrite;
+        }
+
+        using FileStream snapshot =
+            new(temporary, options);
+
+        CopyRepositoryArchive(
+            source, snapshot, proof.ArchiveSize);
+
+        if (snapshot.Length != proof.ArchiveSize ||
+            StreamDigest(snapshot) != proof.ArchiveSha256)
+        {
+            throw new InvalidDataException(
+                "Provenance archive digest mismatch.");
+        }
+
+        Manifest manifest =
+            ReadProofArchive(snapshot);
+
+        if (!SameManifest(manifest, proof.Component))
+            throw new InvalidDataException(
+                "Provenance archive manifest mismatch.");
+
+        snapshot.Position = 0;
+
+        InstallArchive(
+            root, snapshot, output,
+            stage =>
+            {
+                WriteNewFile(
+                    Path.Combine(stage, StoredProofName),
+                    data);
+
+                WriteNewFile(
+                    Path.Combine(
+                        stage, StoredProofSignatureName),
+                    signature);
+            });
+
+        output.WriteLine(
+            $"PROVENANCE_STORED={manifest.Id}");
+
+        output.WriteLine(
+            "PROVENANCE_INSTALLATION=PASS");
+    }
+
+    private static void VerifyStoredProvenance(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 4);
+
+        string directory = PackagePath(root, args[2]);
+
+        RejectLink(directory);
+
+        if (!Directory.Exists(directory))
+            throw new DirectoryNotFoundException(
+                "Package not installed.");
+
+        string proof =
+            Path.Combine(directory, StoredProofName);
+
+        string signature =
+            Path.Combine(
+                directory, StoredProofSignatureName);
+
+        if (!File.Exists(proof) || !File.Exists(signature))
+            throw new InvalidDataException(
+                "Stored provenance is unavailable.");
+
+        VerifyInstalledProvenance(
+            root,
+            new[] { "epkg", "provenance", args[2],
+                proof, args[3], signature },
+            output);
+
+        output.WriteLine(
+            "STORED_PROVENANCE_VERIFICATION=PASS");
     }
 
     private static void RequireArguments(
@@ -4636,6 +4792,12 @@ internal static class Packages
 
         output.WriteLine(
             "epkg provenance ID PROOF KEY_ID SIGNATURE");
+
+        output.WriteLine(
+            "epkg install-proof ARCHIVE PROOF KEY_ID SIGNATURE");
+
+        output.WriteLine(
+            "epkg provenance-stored ID KEY_ID");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
@@ -4749,6 +4911,14 @@ internal static class Packages
                     args[2], args[3], args[4],
                     output);
 
+                return 0;
+
+            case "install-proof":
+                InstallWithProvenance(root, args, output);
+                return 0;
+
+            case "provenance-stored":
+                VerifyStoredProvenance(root, args, output);
                 return 0;
 
             case "proof-create":
