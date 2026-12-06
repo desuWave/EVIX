@@ -2464,6 +2464,370 @@ internal static class Packages
             "TRUSTED_INSTALLATION=PASS");
     }
 
+    private const int RepositoryLimit = 256;
+
+    private const int RepositoryIndexLimit =
+        1024 * 1024;
+
+    private const string RepositoryFormat =
+        "EVIX-INDEX-1";
+
+    internal sealed record RepositoryEntry(
+        string Id,
+        string Version,
+        string Archive,
+        long Size,
+        string Sha256,
+        Dictionary<string, string>? Dependencies);
+
+    internal sealed record RepositoryIndex(
+        string Format,
+        string Publisher,
+        RepositoryEntry[] Packages);
+
+    private static string ArchiveName(
+        string id, string version)
+    {
+        ValidateId(id);
+        ValidateVersion(version);
+
+        return $"{id}-{version}.evp";
+    }
+
+    private static void ValidateRepositoryIndex(
+        RepositoryIndex index)
+    {
+        if (index.Format != RepositoryFormat)
+            throw new InvalidDataException(
+                "Unsupported repository index format.");
+
+        ValidateKeyId(index.Publisher);
+
+        if (index.Packages is null ||
+            index.Packages.Length == 0 ||
+            index.Packages.Length > RepositoryLimit)
+        {
+            throw new InvalidDataException(
+                "Invalid repository package count.");
+        }
+
+        HashSet<string> identities =
+            new(StringComparer.Ordinal);
+
+        foreach (RepositoryEntry entry in
+            index.Packages)
+        {
+            if (entry is null)
+                throw new InvalidDataException(
+                    "Invalid repository entry.");
+
+            ValidateId(entry.Id);
+            ValidateVersion(entry.Version);
+
+            ValidateDependencies(
+                entry.Id, entry.Dependencies);
+
+            string name =
+                ArchiveName(
+                    entry.Id, entry.Version);
+
+            if (entry.Archive != name)
+                throw new InvalidDataException(
+                    "Invalid repository archive name.");
+
+            if (entry.Size <= 0 ||
+                entry.Size > SignedArchiveLimit)
+            {
+                throw new InvalidDataException(
+                    "Invalid repository archive size.");
+            }
+
+            if (entry.Sha256 is null ||
+                !Regex.IsMatch(
+                    entry.Sha256,
+                    @"\A[0-9a-f]{64}\z"))
+            {
+                throw new InvalidDataException(
+                    "Invalid repository archive digest.");
+            }
+
+            if (!identities.Add(name))
+                throw new InvalidDataException(
+                    $"Duplicate repository entry: {name}");
+        }
+    }
+
+    private static RepositoryEntry InspectArchive(
+        string archivePath)
+    {
+        RejectLink(archivePath);
+
+        using FileStream file =
+            OpenSignedArchive(archivePath);
+
+        long size = file.Length;
+
+        Manifest manifest;
+
+        using (ZipArchive archive = new(
+            file, ZipArchiveMode.Read,
+            leaveOpen: true))
+        {
+            if (archive.Entries.Count >
+                FileLimit + 1)
+            {
+                throw new InvalidDataException(
+                    "Too many archive entries.");
+            }
+
+            ZipArchiveEntry metadata =
+                archive.GetEntry(ManifestName)
+                ?? throw new InvalidDataException(
+                    "Missing EVP manifest.");
+
+            using Stream source =
+                metadata.Open();
+
+            manifest = ReadManifest(source);
+        }
+
+        string name = ArchiveName(
+            manifest.Id, manifest.Version);
+
+        if (Path.GetFileName(archivePath) != name)
+            throw new InvalidDataException(
+                $"Expected archive name: {name}");
+
+        file.Position = 0;
+
+        string digest = Convert.ToHexString(
+            SHA256.HashData(file))
+            .ToLowerInvariant();
+
+        if (file.Length != size)
+            throw new InvalidDataException(
+                "Archive size changed during inspection.");
+
+        return new RepositoryEntry(
+            manifest.Id,
+            manifest.Version,
+            name,
+            size,
+            digest,
+            manifest.Dependencies);
+    }
+
+    private static void BuildRepositoryIndex(
+        string[] args,
+        TextWriter output)
+    {
+        if (args.Length < 6 ||
+            args.Length - 5 > RepositoryLimit)
+        {
+            throw new ArgumentException(
+                "Usage: epkg repo build INDEX " +
+                "KEY_ID ARCHIVE [ARCHIVE ...]");
+        }
+
+        string target =
+            Path.GetFullPath(args[3]);
+
+        string publisher = args[4];
+
+        ValidateKeyId(publisher);
+
+        if (File.Exists(target) ||
+            Directory.Exists(target))
+        {
+            throw new IOException(
+                "Repository index already exists.");
+        }
+
+        List<RepositoryEntry> entries = new();
+
+        for (int i = 5; i < args.Length; i++)
+            entries.Add(
+                InspectArchive(args[i]));
+
+        RepositoryIndex index = new(
+            RepositoryFormat,
+            publisher,
+            entries
+                .OrderBy(
+                    entry => entry.Id,
+                    StringComparer.Ordinal)
+                .ThenBy(
+                    entry => System.Version.Parse(
+                        entry.Version))
+                .ToArray());
+
+        ValidateRepositoryIndex(index);
+
+        byte[] encoded =
+            JsonSerializer.SerializeToUtf8Bytes(
+                index, JsonOptions);
+
+        if (encoded.Length >
+            RepositoryIndexLimit)
+        {
+            throw new InvalidDataException(
+                "Repository index exceeds limit.");
+        }
+
+        WriteNewFile(target, encoded);
+
+        output.WriteLine(
+            $"REPOSITORY_PACKAGES={entries.Count}");
+
+        output.WriteLine(
+            $"INDEX_SIZE={encoded.Length}");
+
+        output.WriteLine(
+            $"INDEX_CREATED={target}");
+    }
+
+    private static RepositoryIndex ReadRepositoryIndex(
+        string root,
+        string indexPath,
+        string publisherId,
+        string signaturePath)
+    {
+        using ECDsa key =
+            TrustedKey(root, publisherId);
+
+        RejectLink(indexPath);
+        RejectLink(signaturePath);
+
+        byte[] data = ReadBoundedFile(
+            indexPath, RepositoryIndexLimit);
+
+        byte[] signature = ReadBoundedFile(
+            signaturePath, SignatureSize);
+
+        if (signature.Length != SignatureSize)
+            throw new InvalidDataException(
+                "Invalid repository signature size.");
+
+        if (!key.VerifyData(
+            data,
+            signature,
+            HashAlgorithmName.SHA256,
+            SignatureFormat))
+        {
+            throw new CryptographicException(
+                "Repository signature verification failed.");
+        }
+
+        RepositoryIndex index =
+            JsonSerializer.Deserialize<RepositoryIndex>(
+                data, JsonOptions)
+            ?? throw new InvalidDataException(
+                "Missing repository index.");
+
+        ValidateRepositoryIndex(index);
+
+        if (index.Publisher != publisherId)
+            throw new InvalidDataException(
+                "Repository publisher identity mismatch.");
+
+        return index;
+    }
+
+    private static void DescribeRepositoryEntry(
+        RepositoryEntry entry,
+        TextWriter output)
+    {
+        output.WriteLine(
+            $"AVAILABLE={entry.Id} " +
+            $"VERSION={entry.Version} " +
+            $"SIZE={entry.Size}");
+
+        output.WriteLine(
+            $"ARCHIVE={entry.Archive}");
+
+        output.WriteLine(
+            $"SHA256={entry.Sha256}");
+
+        if (entry.Dependencies is not null)
+        {
+            foreach (var dependency in
+                entry.Dependencies.OrderBy(
+                    item => item.Key,
+                    StringComparer.Ordinal))
+            {
+                output.WriteLine(
+                    $"REQUIRES={dependency.Key} " +
+                    $"VERSION={dependency.Value}");
+            }
+        }
+    }
+
+    private static int RepositoryCommand(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        if (args.Length < 3)
+            throw new ArgumentException(
+                "Usage: epkg repo build|list|find");
+
+        if (args[2] == "build")
+        {
+            BuildRepositoryIndex(args, output);
+
+            return 0;
+        }
+
+        bool find = args[2] == "find";
+
+        if (!find && args[2] != "list")
+            throw new ArgumentException(
+                "Unknown repository command.");
+
+        RequireArguments(
+            args, find ? 7 : 6);
+
+        string? id = find ? args[6] : null;
+
+        if (id is not null)
+            ValidateId(id);
+
+        RepositoryIndex index =
+            ReadRepositoryIndex(
+                root,
+                args[3],
+                args[4],
+                args[5]);
+
+        output.WriteLine(
+            $"REPOSITORY_PUBLISHER={index.Publisher}");
+
+        int count = 0;
+
+        foreach (RepositoryEntry entry in
+            index.Packages)
+        {
+            if (id is not null &&
+                entry.Id != id)
+            {
+                continue;
+            }
+
+            DescribeRepositoryEntry(
+                entry, output);
+
+            count++;
+        }
+
+        output.WriteLine(
+            $"REPOSITORY_PACKAGES={count}");
+
+        output.WriteLine(
+            "INDEX_AUTHENTICATED=PASS");
+
+        return 0;
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -2523,6 +2887,15 @@ internal static class Packages
 
         output.WriteLine(
             "epkg install-trusted ARCHIVE KEY_ID SIGNATURE");
+
+        output.WriteLine(
+            "epkg repo build INDEX KEY_ID ARCHIVE [ARCHIVE ...]");
+
+        output.WriteLine(
+            "epkg repo list INDEX KEY_ID SIGNATURE");
+
+        output.WriteLine(
+            "epkg repo find INDEX KEY_ID SIGNATURE ID");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
@@ -2618,6 +2991,10 @@ internal static class Packages
 
             case "exec":
                 return ExecuteComponent(
+                    root, args, output);
+
+            case "repo":
+                return RepositoryCommand(
                     root, args, output);
 
             case "trust":
