@@ -4074,6 +4074,14 @@ internal static class Packages
             output.WriteLine(
                 $"BATCH_VERIFIED={verified.Count}");
 
+            string journal = BeginTransaction(
+                root,
+                verified.Select(
+                    item => item.Entry.Id).ToArray());
+
+            output.WriteLine(
+                $"TRANSACTION_PREPARED={verified.Count}");
+
             // Phase 2: install in topological order.
             // Keep the existing package-store lock.
 
@@ -4167,11 +4175,21 @@ internal static class Packages
                         rollbackErrors);
                 }
 
+                CompleteTransaction(journal);
+
+                output.WriteLine(
+                    "TRANSACTION_ROLLBACK=PASS");
+
                 output.WriteLine(
                     "BATCH_ROLLBACK=PASS");
 
                 throw;
             }
+
+            CompleteTransaction(journal);
+
+            output.WriteLine(
+                "TRANSACTION_COMMITTED=PASS");
 
             output.WriteLine(
                 $"BATCH_INSTALLED={verified.Count}");
@@ -5340,6 +5358,134 @@ internal static class Packages
             new RevisionState(revision, digest));
     }
 
+    private const string TransactionName =
+        ".transaction.json";
+
+    private const int TransactionLimit =
+        32768;
+
+    private sealed record TransactionJournal(
+        int Format,
+        string[] Packages);
+
+    private static string TransactionPath(string root)
+    {
+        return Path.Combine(root, TransactionName);
+    }
+
+    private static bool TransactionEntryExists(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static void RequireNoPendingTransaction(
+        string root)
+    {
+        string path = TransactionPath(root);
+
+        if (TransactionEntryExists(path))
+        {
+            RejectLink(path);
+
+            throw new InvalidOperationException(
+                "Pending repository transaction requires recovery.");
+        }
+    }
+
+    private static void ValidateTransaction(
+        TransactionJournal journal)
+    {
+        if (journal.Format != 1 ||
+            journal.Packages is null ||
+            journal.Packages.Length == 0 ||
+            journal.Packages.Length > RepositoryLimit)
+        {
+            throw new InvalidDataException(
+                "Invalid transaction journal.");
+        }
+
+        HashSet<string> identities =
+            new(StringComparer.Ordinal);
+
+        foreach (string id in journal.Packages)
+        {
+            ValidateId(id);
+
+            if (!identities.Add(id))
+                throw new InvalidDataException(
+                    "Duplicate transaction component.");
+        }
+    }
+
+    private static string BeginTransaction(
+        string root,
+        string[] packages)
+    {
+        RejectLink(root);
+        RequireNoPendingTransaction(root);
+
+        TransactionJournal journal =
+            new(1, packages);
+
+        ValidateTransaction(journal);
+
+        foreach (string id in packages)
+        {
+            if (TransactionEntryExists(
+                    PackagePath(root, id)))
+            {
+                throw new InvalidOperationException(
+                    "Transaction destination already exists.");
+            }
+        }
+
+        byte[] data =
+            JsonSerializer.SerializeToUtf8Bytes(
+                journal, JsonOptions);
+
+        if (data.Length > TransactionLimit)
+            throw new InvalidDataException(
+                "Transaction journal exceeds limit.");
+
+        string path = TransactionPath(root);
+
+        string temporary = Path.Combine(
+            root,
+            ".transaction-" +
+            Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            WriteNewFile(temporary, data);
+            File.Move(temporary, path);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+
+        return path;
+    }
+
+    private static void CompleteTransaction(string path)
+    {
+        RejectLink(path);
+        File.Delete(path);
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -5522,6 +5668,8 @@ internal static class Packages
 
         using FileStream storeLock =
             LockStore(root);
+
+        RequireNoPendingTransaction(root);
 
         switch (args[1])
         {
