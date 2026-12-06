@@ -29,6 +29,12 @@ public final class MainActivity extends Activity {
 
     private boolean busy;
 
+    private static final String[] DISPLAY_MODES = {
+        "normal", "status", "navigation", "full"
+    };
+
+    private int displayMode;
+
     private static final int GREEN =
         Color.rgb(134, 239, 172);
 
@@ -99,6 +105,12 @@ public final class MainActivity extends Activity {
 
         addButton(buttons, "RUN", this::executeInput);
 
+        addButton(buttons, "EIM", () -> {
+            setDisplayMode(
+                (displayMode + 1) %
+                    DISPLAY_MODES.length);
+        });
+
         addButton(buttons, "COPY", () -> {
             ClipboardManager clipboard =
                 (ClipboardManager)getSystemService(
@@ -126,6 +138,15 @@ public final class MainActivity extends Activity {
 
         setContentView(root);
 
+        displayMode = getPreferences(MODE_PRIVATE)
+            .getInt("display_mode", 0);
+
+        if (displayMode < 0 ||
+            displayMode >= DISPLAY_MODES.length)
+            displayMode = 0;
+
+        root.post(this::applyDisplayMode);
+
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
@@ -145,6 +166,81 @@ public final class MainActivity extends Activity {
 
         row.addView(button,
             new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void setDisplayMode(int mode) {
+        displayMode = mode;
+
+        getPreferences(MODE_PRIVATE)
+            .edit()
+            .putInt("display_mode", mode)
+            .apply();
+
+        applyDisplayMode();
+
+        append("EIM=" + DISPLAY_MODES[mode]);
+    }
+
+    private void applyDisplayMode() {
+        boolean hideStatus =
+            displayMode == 1 || displayMode == 3;
+
+        boolean hideNavigation =
+            displayMode == 2 || displayMode == 3;
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController controller =
+                getWindow().getInsetsController();
+
+            if (controller == null)
+                return;
+
+            controller.setSystemBarsBehavior(
+                android.view.WindowInsetsController
+                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+
+            int status =
+                WindowInsets.Type.statusBars();
+
+            int navigation =
+                WindowInsets.Type.navigationBars();
+
+            if (hideStatus)
+                controller.hide(status);
+            else
+                controller.show(status);
+
+            if (hideNavigation)
+                controller.hide(navigation);
+            else
+                controller.show(navigation);
+
+        } else {
+            int flags = 0;
+
+            if (hideStatus)
+                flags |= View.SYSTEM_UI_FLAG_FULLSCREEN;
+
+            if (hideNavigation)
+                flags |= View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+
+            if (hideStatus || hideNavigation)
+                flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+
+            getWindow().getDecorView()
+                .setSystemUiVisibility(flags);
+        }
+
+        getWindow().getDecorView()
+            .requestApplyInsets();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+
+        if (focused)
+            applyDisplayMode();
     }
 
     private int dp(int value) {
@@ -178,10 +274,33 @@ public final class MainActivity extends Activity {
         input.setText("");
         append("EVIX $ " + command);
 
+        if (command.equals("eim")) {
+            append("EIM=" + DISPLAY_MODES[displayMode]);
+            append("eim normal|status|navigation|full");
+            return;
+        }
+
+        if (command.startsWith("eim ")) {
+            String requested =
+                command.substring(4).trim();
+
+            for (int i = 0;
+                 i < DISPLAY_MODES.length; i++) {
+                if (DISPLAY_MODES[i].equals(requested)) {
+                    setDisplayMode(i);
+                    return;
+                }
+            }
+
+            append("EIM_INVALID_MODE");
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
                 append("selftest uname id pwd clear");
+                append("eim normal|status|navigation|full");
                 break;
 
             case "version":

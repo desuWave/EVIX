@@ -121,7 +121,7 @@ echo "=== SIGN APK ==="
 
 mkdir -p bin/android
 
-apk="$PWD/bin/android/EVIX.Android-0.2.28-host.1.apk"
+apk="$PWD/bin/android/EVIX.Android-0.2.28-host.2.apk"
 
 apksigner sign \
     --ks "$key" \
