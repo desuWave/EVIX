@@ -2479,6 +2479,9 @@ internal static class Packages
     private const string RepositoryFormat =
         "EVIX-INDEX-1";
 
+    private const string RevisionRepositoryFormat =
+        "EVIX-INDEX-2";
+
     internal sealed record RepositoryEntry(
         string Id,
         string Version,
@@ -2490,7 +2493,15 @@ internal static class Packages
     internal sealed record RepositoryIndex(
         string Format,
         string Publisher,
-        RepositoryEntry[] Packages);
+        RepositoryEntry[] Packages,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization
+                .JsonIgnoreCondition.WhenWritingNull)]
+        string? Repository = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization
+                .JsonIgnoreCondition.WhenWritingNull)]
+        long? Revision = null);
 
     private static string ArchiveName(
         string id, string version)
@@ -2504,9 +2515,28 @@ internal static class Packages
     private static void ValidateRepositoryIndex(
         RepositoryIndex index)
     {
-        if (index.Format != RepositoryFormat)
+        if (index.Format != RepositoryFormat &&
+            index.Format != RevisionRepositoryFormat)
             throw new InvalidDataException(
                 "Unsupported repository index format.");
+
+        if (index.Format == RevisionRepositoryFormat)
+        {
+            ValidateId(index.Repository);
+
+            if (index.Revision is null ||
+                index.Revision.Value <= 0)
+            {
+                throw new InvalidDataException(
+                    "Invalid repository revision.");
+            }
+        }
+        else if (index.Repository is not null ||
+                 index.Revision is not null)
+        {
+            throw new InvalidDataException(
+                "Legacy index contains revision metadata.");
+        }
 
         ValidateKeyId(index.Publisher);
 
@@ -2628,12 +2658,41 @@ internal static class Packages
         string[] args,
         TextWriter output)
     {
-        if (args.Length < 6 ||
-            args.Length - 5 > RepositoryLimit)
+        bool revised = args[2] == "build-v2";
+
+        int firstArchive = revised ? 7 : 5;
+
+        if (args.Length <= firstArchive ||
+            args.Length - firstArchive > RepositoryLimit)
         {
             throw new ArgumentException(
-                "Usage: epkg repo build INDEX " +
-                "KEY_ID ARCHIVE [ARCHIVE ...]");
+                revised
+                    ? "Usage: epkg repo build-v2 INDEX KEY_ID " +
+                      "REPOSITORY REVISION ARCHIVE [ARCHIVE ...]"
+                    : "Usage: epkg repo build INDEX " +
+                      "KEY_ID ARCHIVE [ARCHIVE ...]");
+        }
+
+        string? repository = null;
+        long? revision = null;
+
+        if (revised)
+        {
+            repository = args[5];
+            ValidateId(repository);
+
+            if (!long.TryParse(
+                    args[6],
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out long number) ||
+                number <= 0)
+            {
+                throw new ArgumentException(
+                    "Invalid repository revision.");
+            }
+
+            revision = number;
         }
 
         string target =
@@ -2652,12 +2711,14 @@ internal static class Packages
 
         List<RepositoryEntry> entries = new();
 
-        for (int i = 5; i < args.Length; i++)
+        for (int i = firstArchive; i < args.Length; i++)
             entries.Add(
                 InspectArchive(args[i]));
 
         RepositoryIndex index = new(
-            RepositoryFormat,
+            revised
+                ? RevisionRepositoryFormat
+                : RepositoryFormat,
             publisher,
             entries
                 .OrderBy(
@@ -2666,7 +2727,9 @@ internal static class Packages
                 .ThenBy(
                     entry => System.Version.Parse(
                         entry.Version))
-                .ToArray());
+                .ToArray(),
+            repository,
+            revision);
 
         ValidateRepositoryIndex(index);
 
@@ -2778,7 +2841,7 @@ internal static class Packages
             throw new ArgumentException(
                 "Usage: epkg repo build|list|find");
 
-        if (args[2] == "build")
+        if (args[2] is "build" or "build-v2")
         {
             BuildRepositoryIndex(args, output);
 
@@ -5204,6 +5267,10 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo remote-install-tree-proof URL KEY_ID ID VERSION");
+
+        output.WriteLine(
+            "epkg repo build-v2 INDEX KEY_ID " +
+            "REPOSITORY REVISION ARCHIVE [ARCHIVE ...]");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
