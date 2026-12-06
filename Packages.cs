@@ -2778,6 +2778,14 @@ internal static class Packages
             return 0;
         }
 
+        if (args[2] == "install")
+        {
+            InstallRepositoryComponent(
+                root, args, output);
+
+            return 0;
+        }
+
         bool find = args[2] == "find";
 
         if (!find && args[2] != "list")
@@ -2826,6 +2834,301 @@ internal static class Packages
             "INDEX_AUTHENTICATED=PASS");
 
         return 0;
+    }
+
+    private static RepositoryEntry SelectRepositoryEntry(
+        RepositoryIndex index,
+        string id,
+        string version)
+    {
+        ValidateId(id);
+        ValidateVersion(version);
+
+        foreach (RepositoryEntry entry in
+            index.Packages)
+        {
+            if (entry.Id == id &&
+                entry.Version == version)
+            {
+                return entry;
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Repository component not found: " +
+            $"{id} {version}");
+    }
+
+    private static bool SameDependencies(
+        Dictionary<string, string>? first,
+        Dictionary<string, string>? second)
+    {
+        int firstCount = first?.Count ?? 0;
+        int secondCount = second?.Count ?? 0;
+
+        if (firstCount != secondCount)
+            return false;
+
+        if (firstCount == 0)
+            return true;
+
+        foreach (var item in first!)
+        {
+            if (!second!.TryGetValue(
+                item.Key, out string? version) ||
+                version != item.Value)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void MatchRepositoryManifest(
+        Stream source,
+        RepositoryEntry entry)
+    {
+        source.Position = 0;
+
+        using (ZipArchive archive = new(
+            source,
+            ZipArchiveMode.Read,
+            leaveOpen: true))
+        {
+            if (archive.Entries.Count >
+                FileLimit + 1)
+            {
+                throw new InvalidDataException(
+                    "Too many archive entries.");
+            }
+
+            ZipArchiveEntry metadata =
+                archive.GetEntry(ManifestName)
+                ?? throw new InvalidDataException(
+                    "Missing EVP manifest.");
+
+            using Stream content =
+                metadata.Open();
+
+            Manifest manifest =
+                ReadManifest(content);
+
+            if (manifest.Id != entry.Id ||
+                manifest.Version != entry.Version)
+            {
+                throw new InvalidDataException(
+                    "Repository package identity mismatch.");
+            }
+
+            if (!SameDependencies(
+                manifest.Dependencies,
+                entry.Dependencies))
+            {
+                throw new InvalidDataException(
+                    "Repository dependency mismatch.");
+            }
+        }
+
+        source.Position = 0;
+    }
+
+    private static void VerifyRepositoryArchive(
+        Stream source,
+        RepositoryEntry entry,
+        ECDsa key,
+        byte[] signature)
+    {
+        if (source.Length != entry.Size)
+            throw new InvalidDataException(
+                "Repository archive size mismatch.");
+
+        source.Position = 0;
+
+        string digest = Convert.ToHexString(
+            SHA256.HashData(source))
+            .ToLowerInvariant();
+
+        if (digest != entry.Sha256)
+            throw new InvalidDataException(
+                "Repository archive digest mismatch.");
+
+        if (signature.Length != SignatureSize)
+            throw new InvalidDataException(
+                "Invalid repository package signature size.");
+
+        source.Position = 0;
+
+        if (!key.VerifyData(
+            source,
+            signature,
+            HashAlgorithmName.SHA256,
+            SignatureFormat))
+        {
+            throw new CryptographicException(
+                "Repository package signature verification failed.");
+        }
+
+        MatchRepositoryManifest(
+            source, entry);
+
+        source.Position = 0;
+    }
+
+    private static void CopyRepositoryArchive(
+        Stream source,
+        Stream destination,
+        long expected)
+    {
+        byte[] buffer = new byte[65536];
+
+        long total = 0;
+
+        int received;
+
+        while ((received = source.Read(
+            buffer, 0, buffer.Length)) > 0)
+        {
+            total += received;
+
+            if (total > expected ||
+                total > SignedArchiveLimit)
+            {
+                throw new InvalidDataException(
+                    "Repository archive exceeds expected size.");
+            }
+
+            destination.Write(
+                buffer, 0, received);
+        }
+
+        if (total != expected)
+            throw new InvalidDataException(
+                "Incomplete repository archive.");
+
+        destination.Flush();
+        destination.Position = 0;
+    }
+
+    private static void InstallRepositoryComponent(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 8);
+
+        string indexPath =
+            Path.GetFullPath(args[3]);
+
+        string publisherId = args[4];
+
+        RepositoryIndex index =
+            ReadRepositoryIndex(
+                root,
+                indexPath,
+                publisherId,
+                args[5]);
+
+        RepositoryEntry entry =
+            SelectRepositoryEntry(
+                index, args[6], args[7]);
+
+        string directory =
+            Path.GetDirectoryName(indexPath)
+            ?? throw new InvalidDataException(
+                "Missing repository directory.");
+
+        RejectLink(directory);
+
+        string archivePath =
+            Path.Combine(
+                directory, entry.Archive);
+
+        string signaturePath =
+            archivePath + ".sig";
+
+        RejectLink(archivePath);
+        RejectLink(signaturePath);
+
+        using ECDsa key =
+            TrustedKey(root, publisherId);
+
+        byte[] signature =
+            ReadBoundedFile(
+                signaturePath, SignatureSize);
+
+        string temporary =
+            Path.Combine(
+                root,
+                ".acquire-" +
+                Guid.NewGuid().ToString("N"));
+
+        bool created = false;
+
+        try
+        {
+            FileStreamOptions options = new()
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.ReadWrite,
+                Share = FileShare.None,
+                Options = FileOptions.DeleteOnClose
+            };
+
+            if (OperatingSystem.IsLinux() ||
+                OperatingSystem.IsAndroid())
+            {
+                options.UnixCreateMode =
+                    UnixFileMode.UserRead |
+                    UnixFileMode.UserWrite;
+            }
+
+            using FileStream snapshot =
+                new(temporary, options);
+
+            created = true;
+
+            using (FileStream source =
+                OpenSignedArchive(archivePath))
+            {
+                if (source.Length != entry.Size)
+                    throw new InvalidDataException(
+                        "Repository archive size mismatch.");
+
+                CopyRepositoryArchive(
+                    source, snapshot, entry.Size);
+            }
+
+            VerifyRepositoryArchive(
+                snapshot,
+                entry,
+                key,
+                signature);
+
+            output.WriteLine(
+                "REPOSITORY_ARCHIVE_VERIFIED=PASS");
+
+            InstallArchive(
+                root, snapshot, output);
+
+            output.WriteLine(
+                $"REPOSITORY_PUBLISHER={publisherId}");
+
+            output.WriteLine(
+                $"ACQUIRED={entry.Id} " +
+                $"VERSION={entry.Version}");
+
+            output.WriteLine(
+                "REPOSITORY_INSTALLATION=PASS");
+        }
+        finally
+        {
+            if (created &&
+                File.Exists(temporary))
+            {
+                File.Delete(temporary);
+            }
+        }
     }
 
     private static void RequireArguments(
@@ -2896,6 +3199,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo find INDEX KEY_ID SIGNATURE ID");
+
+        output.WriteLine(
+            "epkg repo install INDEX KEY_ID SIGNATURE ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
