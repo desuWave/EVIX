@@ -149,8 +149,8 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006C2-R4");
-        append("HOST_VERSION=0.2.28-host.3");
+        append("HOST_BUILD=006C4A");
+        append("HOST_VERSION=0.2.28-host.4");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
@@ -288,6 +288,110 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean cameraPermitted() {
+        return checkSelfPermission(
+            android.Manifest.permission.CAMERA) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void inspectCameras() {
+        try {
+            android.hardware.camera2.CameraManager manager =
+                getSystemService(
+                    android.hardware.camera2.CameraManager.class);
+
+            String[] ids = manager.getCameraIdList();
+
+            append("EV_CAMERA_COUNT=" + ids.length);
+            append("EV_CAMERA_PERMISSION=" +
+                (cameraPermitted() ? "GRANTED" : "NOT_GRANTED"));
+
+            for (String id : ids) {
+                android.hardware.camera2.CameraCharacteristics c =
+                    manager.getCameraCharacteristics(id);
+
+                Integer facing = c.get(
+                    android.hardware.camera2
+                        .CameraCharacteristics.LENS_FACING);
+
+                String direction = "UNKNOWN";
+
+                if (facing != null) {
+                    switch (facing) {
+                        case 0:
+                            direction = "FRONT";
+                            break;
+                        case 1:
+                            direction = "BACK";
+                            break;
+                        case 2:
+                            direction = "EXTERNAL";
+                            break;
+                    }
+                }
+
+                append("CAMERA_ID=" + id);
+                append("CAMERA_FACING=" + direction);
+
+                append("SENSOR_ORIENTATION=" + c.get(
+                    android.hardware.camera2
+                        .CameraCharacteristics.SENSOR_ORIENTATION));
+
+                append("HARDWARE_LEVEL=" + c.get(
+                    android.hardware.camera2
+                        .CameraCharacteristics
+                        .INFO_SUPPORTED_HARDWARE_LEVEL));
+
+                android.hardware.camera2.params.StreamConfigurationMap map =
+                    c.get(android.hardware.camera2
+                        .CameraCharacteristics
+                        .SCALER_STREAM_CONFIGURATION_MAP);
+
+                if (map != null) {
+                    android.util.Size[] sizes =
+                        map.getOutputSizes(
+                            android.graphics.ImageFormat.YUV_420_888);
+
+                    if (sizes != null) {
+                        StringBuilder text =
+                            new StringBuilder("YUV_SIZES=");
+
+                        for (android.util.Size size : sizes) {
+                            if (text.length() > 10)
+                                text.append(",");
+
+                            text.append(size.getWidth())
+                                .append("x")
+                                .append(size.getHeight());
+                        }
+
+                        append(text.toString());
+                    }
+                }
+            }
+
+            append("EV_CAMERA_DISCOVERY=PASS");
+
+        } catch (Exception ex) {
+            append("EV_CAMERA_ERROR=" + ex);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int request,
+        String[] permissions,
+        int[] results) {
+
+        super.onRequestPermissionsResult(
+            request, permissions, results);
+
+        if (request == 991) {
+            append("EV_CAMERA_PERMISSION=" +
+                (cameraPermitted() ? "GRANTED" : "DENIED"));
+        }
+    }
+
     private int dp(int value) {
         return Math.round(value *
             getResources().getDisplayMetrics().density);
@@ -383,11 +487,38 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("ev camera")) {
+            append("EV_CAMERA_PERMISSION=" +
+                (cameraPermitted() ? "GRANTED" : "NOT_GRANTED"));
+            append("ev camera list | ev camera permit");
+            return;
+        }
+
+        if (command.equals("ev camera list")) {
+            inspectCameras();
+            return;
+        }
+
+        if (command.equals("ev camera permit")) {
+            if (cameraPermitted()) {
+                append("EV_CAMERA_PERMISSION=GRANTED");
+            } else {
+                requestPermissions(
+                    new String[] {
+                        android.Manifest.permission.CAMERA
+                    }, 991);
+
+                append("EV_CAMERA_PERMISSION_REQUESTED");
+            }
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
                 append("selftest uname id pwd clear");
                 append("ev start|status|stop");
+                append("ev camera | list | permit");
                 append("eim normal|status|navigation|full");
                 break;
 
