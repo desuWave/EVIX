@@ -2817,6 +2817,12 @@ internal static class Packages
             return 0;
         }
 
+        if (args[2] == "verify-tree")
+        {
+            VerifyRepositoryTree(root, args, output);
+            return 0;
+        }
+
         bool find = args[2] == "find";
 
         if (!find && args[2] != "list")
@@ -4694,6 +4700,106 @@ internal static class Packages
             "STORED_PROVENANCE_VERIFICATION=PASS");
     }
 
+    private static void RequireRepositoryProvenance(
+        string root,
+        string publisher,
+        RepositoryEntry entry)
+    {
+        string directory = PackagePath(root, entry.Id);
+
+        RejectLink(directory);
+
+        string proofPath =
+            Path.Combine(directory, StoredProofName);
+
+        string signaturePath =
+            Path.Combine(directory, StoredProofSignatureName);
+
+        if (!File.Exists(proofPath) ||
+            !File.Exists(signaturePath))
+        {
+            throw new InvalidDataException(
+                $"Repository provenance unavailable: {entry.Id}");
+        }
+
+        ProvenanceProof proof =
+            ReadProvenanceProof(
+                root, proofPath, publisher, signaturePath);
+
+        if (proof.ArchiveSize != entry.Size ||
+            proof.ArchiveSha256 != entry.Sha256)
+        {
+            throw new InvalidDataException(
+                $"Repository provenance archive mismatch: {entry.Id}");
+        }
+
+        if (proof.Component.Id != entry.Id ||
+            proof.Component.Version != entry.Version ||
+            !SameDependencies(
+                proof.Component.Dependencies,
+                entry.Dependencies))
+        {
+            throw new InvalidDataException(
+                $"Repository provenance identity mismatch: {entry.Id}");
+        }
+
+        RejectLink(
+            Path.Combine(directory, ManifestName));
+
+        Manifest installed =
+            Verify(directory, entry.Id);
+
+        if (!SameManifest(installed, proof.Component))
+        {
+            throw new InvalidDataException(
+                $"Repository provenance manifest mismatch: {entry.Id}");
+        }
+    }
+
+    private static void VerifyRepositoryTree(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 8);
+
+        RepositoryIndex index =
+            ReadRepositoryIndex(
+                root, args[3], args[4], args[5]);
+
+        RepositoryPlan plan =
+            ResolveRepositoryPlan(
+                root, index, args[6], args[7]);
+
+        if (plan.RequiredPackages != 0)
+        {
+            throw new InvalidOperationException(
+                "Repository provenance requires a fully installed graph.");
+        }
+
+        foreach (PlanEntry item in plan.Entries)
+        {
+            RequireRepositoryProvenance(
+                root, index.Publisher, item.Package);
+        }
+
+        foreach (PlanEntry item in plan.Entries)
+        {
+            output.WriteLine(
+                $"PROVENANCE_VERIFIED={item.Package.Id} " +
+                $"VERSION={item.Package.Version}");
+        }
+
+        output.WriteLine(
+            $"PROVENANCE_PACKAGES={plan.Entries.Length}");
+
+        output.WriteLine(
+            $"PROVENANCE_PUBLISHER={index.Publisher}");
+
+        output.WriteLine(
+            "REPOSITORY_PROVENANCE=PASS");
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -4798,6 +4904,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg provenance-stored ID KEY_ID");
+
+        output.WriteLine(
+            "epkg repo verify-tree INDEX KEY_ID SIGNATURE ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
