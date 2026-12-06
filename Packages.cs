@@ -2786,6 +2786,13 @@ internal static class Packages
             return 0;
         }
 
+        if (args[2] is "remote-list" or
+            "remote-find" or "remote-install")
+        {
+            return RemoteRepositoryCommand(
+                root, args, output);
+        }
+
         bool find = args[2] == "find";
 
         if (!find && args[2] != "list")
@@ -3131,6 +3138,408 @@ internal static class Packages
         }
     }
 
+    private static Uri RepositoryUri(string value)
+    {
+        if (!Uri.TryCreate(
+            value,
+            UriKind.Absolute,
+            out Uri? uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            string.IsNullOrEmpty(uri.Host) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
+        {
+            throw new ArgumentException(
+                "Expected an absolute HTTPS repository URL.");
+        }
+
+        if (!uri.AbsolutePath.EndsWith(
+            "/", StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "Repository URL must end with '/'.");
+        }
+
+        return uri;
+    }
+
+    private static System.Net.Http.HttpClient
+        CreateRepositoryClient()
+    {
+        System.Net.Http.HttpClientHandler handler =
+            new()
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                AutomaticDecompression =
+                    System.Net.DecompressionMethods.None
+            };
+
+        return new System.Net.Http.HttpClient(
+            handler, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(60)
+        };
+    }
+
+    private static void DownloadRepositoryFile(
+        System.Net.Http.HttpClient client,
+        Uri repository,
+        string name,
+        Stream destination,
+        long limit,
+        long? expected,
+        TextWriter output)
+    {
+        if (name.Length == 0 ||
+            name.Contains('/') ||
+            name.Contains('\\') ||
+            name.Contains('?') ||
+            name.Contains('#') ||
+            name.Contains(':') ||
+            name.Contains('%') ||
+            name == "." ||
+            name == "..")
+        {
+            throw new ArgumentException(
+                "Invalid repository file name.");
+        }
+
+        if (limit <= 0 ||
+            limit > SignedArchiveLimit)
+        {
+            throw new ArgumentException(
+                "Invalid download limit.");
+        }
+
+        Uri uri = new(repository, name);
+
+        using CancellationTokenSource cancellation =
+            new(TimeSpan.FromSeconds(60));
+
+        using System.Net.Http.HttpRequestMessage request =
+            new(System.Net.Http.HttpMethod.Get, uri);
+
+        using System.Net.Http.HttpResponseMessage response =
+            client.Send(
+                request,
+                System.Net.Http.HttpCompletionOption
+                    .ResponseHeadersRead,
+                cancellation.Token);
+
+        if (response.StatusCode !=
+            System.Net.HttpStatusCode.OK)
+        {
+            throw new IOException(
+                $"Repository HTTP status: " +
+                $"{(int)response.StatusCode}");
+        }
+
+        if (response.Content.Headers
+            .ContentEncoding.Count != 0)
+        {
+            throw new InvalidDataException(
+                "Unexpected HTTP content encoding.");
+        }
+
+        long? declared =
+            response.Content.Headers.ContentLength;
+
+        if (declared.HasValue &&
+            (declared.Value <= 0 ||
+             declared.Value > limit ||
+             (expected.HasValue &&
+              declared.Value != expected.Value)))
+        {
+            throw new InvalidDataException(
+                "Repository HTTP content length mismatch.");
+        }
+
+        using Stream source =
+            response.Content.ReadAsStream(
+                cancellation.Token);
+
+        byte[] buffer = new byte[65536];
+
+        long total = 0;
+
+        while (true)
+        {
+            int received = source.ReadAsync(
+                buffer.AsMemory(),
+                cancellation.Token)
+                .GetAwaiter()
+                .GetResult();
+
+            if (received == 0)
+                break;
+
+            total += received;
+
+            if (total > limit ||
+                (expected.HasValue &&
+                 total > expected.Value))
+            {
+                throw new InvalidDataException(
+                    "Repository download exceeds limit.");
+            }
+
+            destination.Write(
+                buffer, 0, received);
+        }
+
+        if (total == 0 ||
+            (expected.HasValue &&
+             total != expected.Value) ||
+            (declared.HasValue &&
+             total != declared.Value))
+        {
+            throw new InvalidDataException(
+                "Incomplete repository download.");
+        }
+
+        destination.Flush();
+        destination.Position = 0;
+
+        output.WriteLine(
+            $"DOWNLOADED={name} BYTES={total}");
+    }
+
+    private static void DownloadSmallRepositoryFile(
+        System.Net.Http.HttpClient client,
+        Uri repository,
+        string name,
+        string target,
+        int limit,
+        int? expected,
+        TextWriter output)
+    {
+        using MemoryStream data = new();
+
+        DownloadRepositoryFile(
+            client,
+            repository,
+            name,
+            data,
+            limit,
+            expected,
+            output);
+
+        WriteNewFile(
+            target, data.ToArray());
+    }
+
+    private static int RemoteRepositoryCommand(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        bool install =
+            args[2] == "remote-install";
+
+        bool find =
+            args[2] == "remote-find";
+
+        RequireArguments(
+            args, install ? 7 : find ? 6 : 5);
+
+        Uri repository =
+            RepositoryUri(args[3]);
+
+        string publisherId = args[4];
+
+        // Reject untrusted publishers before networking.
+        using ECDsa key =
+            TrustedKey(root, publisherId);
+
+        string? id =
+            install || find ? args[5] : null;
+
+        if (id is not null)
+            ValidateId(id);
+
+        if (install)
+            ValidateVersion(args[6]);
+
+        RejectLink(root);
+
+        string workspace =
+            Path.Combine(
+                root,
+                ".remote-" +
+                Guid.NewGuid().ToString("N"));
+
+        if (OperatingSystem.IsLinux() ||
+            OperatingSystem.IsAndroid())
+        {
+            Directory.CreateDirectory(
+                workspace,
+                UnixFileMode.UserRead |
+                UnixFileMode.UserWrite |
+                UnixFileMode.UserExecute);
+        }
+        else
+        {
+            Directory.CreateDirectory(workspace);
+        }
+
+        try
+        {
+            using var client =
+                CreateRepositoryClient();
+
+            string indexPath =
+                Path.Combine(
+                    workspace, "index.json");
+
+            string signaturePath =
+                Path.Combine(
+                    workspace, "index.json.sig");
+
+            DownloadSmallRepositoryFile(
+                client, repository,
+                "index.json",
+                indexPath,
+                RepositoryIndexLimit,
+                null, output);
+
+            DownloadSmallRepositoryFile(
+                client, repository,
+                "index.json.sig",
+                signaturePath,
+                SignatureSize,
+                SignatureSize, output);
+
+            RepositoryIndex index =
+                ReadRepositoryIndex(
+                    root,
+                    indexPath,
+                    publisherId,
+                    signaturePath);
+
+            output.WriteLine(
+                $"REPOSITORY_PUBLISHER={publisherId}");
+
+            output.WriteLine(
+                "INDEX_AUTHENTICATED=PASS");
+
+            if (!install)
+            {
+                int count = 0;
+
+                foreach (RepositoryEntry entry in
+                    index.Packages)
+                {
+                    if (id is not null &&
+                        entry.Id != id)
+                    {
+                        continue;
+                    }
+
+                    DescribeRepositoryEntry(
+                        entry, output);
+
+                    count++;
+                }
+
+                output.WriteLine(
+                    $"REPOSITORY_PACKAGES={count}");
+
+                return 0;
+            }
+
+            RepositoryEntry selected =
+                SelectRepositoryEntry(
+                    index, args[5], args[6]);
+
+            if (Directory.Exists(
+                PackagePath(root, selected.Id)))
+            {
+                throw new InvalidOperationException(
+                    "Package already installed.");
+            }
+
+            string packageSignature =
+                Path.Combine(
+                    workspace,
+                    selected.Archive + ".sig");
+
+            DownloadSmallRepositoryFile(
+                client, repository,
+                selected.Archive + ".sig",
+                packageSignature,
+                SignatureSize,
+                SignatureSize, output);
+
+            byte[] signature =
+                ReadBoundedFile(
+                    packageSignature,
+                    SignatureSize);
+
+            string snapshotPath =
+                Path.Combine(
+                    workspace,
+                    selected.Archive);
+
+            FileStreamOptions options = new()
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.ReadWrite,
+                Share = FileShare.None,
+                Options = FileOptions.DeleteOnClose
+            };
+
+            if (OperatingSystem.IsLinux() ||
+                OperatingSystem.IsAndroid())
+            {
+                options.UnixCreateMode =
+                    UnixFileMode.UserRead |
+                    UnixFileMode.UserWrite;
+            }
+
+            using FileStream snapshot =
+                new(snapshotPath, options);
+
+            DownloadRepositoryFile(
+                client,
+                repository,
+                selected.Archive,
+                snapshot,
+                selected.Size,
+                selected.Size,
+                output);
+
+            VerifyRepositoryArchive(
+                snapshot,
+                selected,
+                key,
+                signature);
+
+            output.WriteLine(
+                "REPOSITORY_ARCHIVE_VERIFIED=PASS");
+
+            InstallArchive(
+                root,
+                snapshot,
+                output);
+
+            output.WriteLine(
+                $"ACQUIRED={selected.Id} " +
+                $"VERSION={selected.Version}");
+
+            output.WriteLine(
+                "REMOTE_INSTALLATION=PASS");
+
+            return 0;
+        }
+        finally
+        {
+            Directory.Delete(
+                workspace, recursive: true);
+        }
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -3202,6 +3611,15 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo install INDEX KEY_ID SIGNATURE ID VERSION");
+
+        output.WriteLine(
+            "epkg repo remote-list URL KEY_ID");
+
+        output.WriteLine(
+            "epkg repo remote-find URL KEY_ID ID");
+
+        output.WriteLine(
+            "epkg repo remote-install URL KEY_ID ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
