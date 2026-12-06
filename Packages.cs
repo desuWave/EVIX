@@ -2787,7 +2787,8 @@ internal static class Packages
         }
 
         if (args[2] is "remote-list" or
-            "remote-find" or "remote-install")
+            "remote-find" or "remote-install" or
+            "remote-plan" or "remote-install-tree")
         {
             return RemoteRepositoryCommand(
                 root, args, output);
@@ -3352,7 +3353,8 @@ internal static class Packages
         TextWriter output)
     {
         bool install =
-            args[2] == "remote-install";
+            args[2] is "remote-install" or
+                "remote-plan" or "remote-install-tree";
 
         bool find =
             args[2] == "remote-find";
@@ -3461,6 +3463,59 @@ internal static class Packages
 
                 output.WriteLine(
                     $"REPOSITORY_PACKAGES={count}");
+
+                return 0;
+            }
+
+            if (args[2] is "remote-plan" or
+                "remote-install-tree")
+            {
+                RepositoryPlan plan =
+                    ResolveRepositoryPlan(
+                        root, index, args[5], args[6]);
+
+                if (args[2] == "remote-plan")
+                {
+                    DescribeRepositoryPlan(
+                        plan, output);
+
+                    return 0;
+                }
+
+                ExecuteRepositoryPlan(
+                    root,
+                    index,
+                    plan,
+                    (entry, destination) =>
+                    {
+                        DownloadRepositoryFile(
+                            client,
+                            repository,
+                            entry.Archive,
+                            destination,
+                            entry.Size,
+                            entry.Size,
+                            output);
+                    },
+                    entry =>
+                    {
+                        using MemoryStream data = new();
+
+                        DownloadRepositoryFile(
+                            client,
+                            repository,
+                            entry.Archive + ".sig",
+                            data,
+                            SignatureSize,
+                            SignatureSize,
+                            output);
+
+                        return data.ToArray();
+                    },
+                    output);
+
+                output.WriteLine(
+                    "REMOTE_TREE_INSTALLATION=PASS");
 
                 return 0;
             }
@@ -4183,6 +4238,12 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo install-tree INDEX KEY_ID SIGNATURE ID VERSION");
+
+        output.WriteLine(
+            "epkg repo remote-plan URL KEY_ID ID VERSION");
+
+        output.WriteLine(
+            "epkg repo remote-install-tree URL KEY_ID ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
