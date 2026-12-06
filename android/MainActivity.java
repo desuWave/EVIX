@@ -149,8 +149,8 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006C4B");
-        append("HOST_VERSION=0.2.28-host.5");
+        append("HOST_BUILD=006D1-D2");
+        append("HOST_VERSION=0.2.28-host.6");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
@@ -450,6 +450,332 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void exitEvix() {
+
+        append("EVIX_SHUTDOWN=REQUESTED");
+
+        try {
+            stopService(new android.content.Intent(
+                this, VisionService.class));
+
+            stopService(new android.content.Intent(
+                this, CameraService.class));
+
+            getWindow().clearFlags(
+                android.view.WindowManager.LayoutParams
+                    .FLAG_KEEP_SCREEN_ON);
+
+            android.view.inputmethod.InputMethodManager ime =
+                getSystemService(
+                    android.view.inputmethod.InputMethodManager.class);
+
+            android.view.View focus = getCurrentFocus();
+
+            if (ime != null && focus != null) {
+                ime.hideSoftInputFromWindow(
+                    focus.getWindowToken(), 0);
+            }
+
+            append("EV_SENSOR_STOP_REQUESTS=ISSUED");
+
+            finishAndRemoveTask();
+
+        } catch (Exception ex) {
+            append("EVIX_SHUTDOWN_ERROR=" + ex);
+        }
+    }
+
+    private void manualPage(
+        String name,
+        String synopsis,
+        String description,
+        String parameters,
+        String examples) {
+
+        append("");
+        append("EVIX MANUAL — " + name);
+        append("==============================");
+
+        append("NAME");
+        append("    " + name);
+
+        append("SYNOPSIS");
+        append("    " + synopsis);
+
+        append("DESCRIPTION");
+        append("    " + description);
+
+        append("PARAMETERS");
+        append("    " + parameters);
+
+        append("EXAMPLES");
+        append("    " + examples);
+
+        append("==============================");
+    }
+
+    private void showManual(String topic) {
+
+        switch (topic.toLowerCase(java.util.Locale.ROOT)) {
+
+            case "":
+            case "document":
+            case "index":
+            case "man":
+
+                append("EVIX MANUAL INDEX");
+                append("SYSTEM:");
+                append("  help version host verify");
+                append("  storage selftest uname id pwd");
+                append("  clear exit man");
+                append("DISPLAY:");
+                append("  eim normal status navigation full");
+                append("VISION:");
+                append("  ev start status stop");
+                append("  ev camera list permit");
+                append("  ev camera start status stop");
+                append("Usage: man COMMAND");
+                append("Example: man ev camera start");
+                append("Runtime commands are not connected.");
+                return;
+
+            case "help":
+
+                manualPage(
+                    "HELP(1)",
+                    "help",
+                    "List available Android host commands.",
+                    "None.",
+                    "help; man index");
+                return;
+
+            case "version":
+
+                manualPage(
+                    "VERSION(1)",
+                    "version",
+                    "Display EVIX version information.",
+                    "None.",
+                    "version");
+                return;
+
+            case "host":
+
+                manualPage(
+                    "HOST(1)",
+                    "host",
+                    "Display Android host diagnostics.",
+                    "None.",
+                    "host");
+                return;
+
+            case "verify":
+
+                manualPage(
+                    "VERIFY(1)",
+                    "verify",
+                    "Verify embedded EVIX core and native assets.",
+                    "None.",
+                    "verify");
+                return;
+
+            case "storage":
+
+                manualPage(
+                    "STORAGE(1)",
+                    "storage",
+                    "Display private application storage and free bytes.",
+                    "None.",
+                    "storage");
+                return;
+
+            case "selftest":
+
+                manualPage(
+                    "SELFTEST(1)",
+                    "selftest",
+                    "Run the Android host private-storage test.",
+                    "None.",
+                    "selftest");
+                return;
+
+            case "uname":
+
+                manualPage(
+                    "UNAME(1)",
+                    "uname",
+                    "Display Android Linux kernel information.",
+                    "None. Executes system uname -a.",
+                    "uname");
+                return;
+
+            case "id":
+
+                manualPage(
+                    "ID(1)",
+                    "id",
+                    "Display application UID, GID and security context.",
+                    "None.",
+                    "id");
+                return;
+
+            case "pwd":
+
+                manualPage(
+                    "PWD(1)",
+                    "pwd",
+                    "Display the host working directory.",
+                    "None.",
+                    "pwd");
+                return;
+
+            case "clear":
+
+                manualPage(
+                    "CLEAR(1)",
+                    "clear",
+                    "Clear visible terminal output.",
+                    "None.",
+                    "clear");
+                return;
+
+            case "exit":
+
+                manualPage(
+                    "EXIT(1)",
+                    "exit",
+                    "Request sensor shutdown and close the EVIX task.",
+                    "None. Does not forcibly kill the Android process.",
+                    "ev stop; ev camera stop; exit");
+                return;
+
+            case "eim":
+            case "eim normal":
+            case "eim status":
+            case "eim navigation":
+            case "eim full":
+
+                manualPage(
+                    "EIM(1)",
+                    "eim [normal|status|navigation|full]",
+                    "Control Android system bar visibility. Settings persist.",
+                    "normal=show both; status=hide status bar; " +
+                    "navigation=hide navigation bar; full=hide both.",
+                    "eim full; eim normal");
+                return;
+
+            case "ev":
+
+                manualPage(
+                    "EV(1)",
+                    "ev start | ev status | ev stop",
+                    "EVI Vision screen sensor. Uses Android MediaProjection.",
+                    "Screen capture requires explicit system consent.",
+                    "ev start; ev status; ev stop");
+                return;
+
+            case "ev start":
+
+                manualPage(
+                    "EV-START(1)",
+                    "ev start",
+                    "Request consent and start the screen sensor.",
+                    "None. Each new capture session needs consent.",
+                    "ev start");
+                return;
+
+            case "ev status":
+
+                manualPage(
+                    "EV-STATUS(1)",
+                    "ev status",
+                    "Display screen sensor state, frame counters and errors.",
+                    "None.",
+                    "ev status");
+                return;
+
+            case "ev stop":
+
+                manualPage(
+                    "EV-STOP(1)",
+                    "ev stop",
+                    "Request screen capture shutdown.",
+                    "None.",
+                    "ev stop");
+                return;
+
+            case "ev camera":
+
+                manualPage(
+                    "EV-CAMERA(1)",
+                    "ev camera",
+                    "Physical Camera2 sensor and permission interface.",
+                    "See list, permit, start, status and stop.",
+                    "man ev camera start");
+                return;
+
+            case "ev camera list":
+
+                manualPage(
+                    "EV-CAMERA-LIST(1)",
+                    "ev camera list",
+                    "List camera IDs, orientations, hardware levels " +
+                    "and supported YUV resolutions.",
+                    "None. Does not activate the sensor.",
+                    "ev camera list");
+                return;
+
+            case "ev camera permit":
+
+                manualPage(
+                    "EV-CAMERA-PERMIT(1)",
+                    "ev camera permit",
+                    "Request Android CAMERA permission.",
+                    "None. User authorization required.",
+                    "ev camera permit");
+                return;
+
+            case "ev camera start":
+
+                manualPage(
+                    "EV-CAMERA-START(1)",
+                    "ev camera start ID [W H FPS]",
+                    "Start one physical camera in a foreground service.",
+                    "ID=camera identifier; W/H=supported YUV size; " +
+                    "FPS=1..30 sample limit. Defaults: 320x240, 5 FPS. " +
+                    "Requires CAMERA permission and visible Activity.",
+                    "ev camera start 0\n" +
+                    "    ev camera start 1 640 480 5");
+                return;
+
+            case "ev camera status":
+
+                manualPage(
+                    "EV-CAMERA-STATUS(1)",
+                    "ev camera status",
+                    "Display camera state, frame counters, resolution, " +
+                    "sample limit, orientation and errors.",
+                    "None.",
+                    "ev camera status");
+                return;
+
+            case "ev camera stop":
+
+                manualPage(
+                    "EV-CAMERA-STOP(1)",
+                    "ev camera stop",
+                    "Request camera shutdown and resource release.",
+                    "None.",
+                    "ev camera stop");
+                return;
+
+            default:
+
+                append("MAN_PAGE_NOT_FOUND=" + topic);
+                append("Use man or man index.");
+        }
+    }
+
     private int dp(int value) {
         return Math.round(value *
             getResources().getDisplayMetrics().density);
@@ -593,10 +919,25 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("exit")) {
+            exitEvix();
+            return;
+        }
+
+        if (command.equals("man") ||
+            command.startsWith("man ")) {
+
+            showManual(command.length() == 3 ?
+                "" : command.substring(4).trim());
+
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
                 append("selftest uname id pwd clear");
+                append("exit man [COMMAND]");
                 append("ev start|status|stop");
                 append("ev camera | list | permit");
                 append("ev camera start ID [W H FPS]");
