@@ -2800,6 +2800,8 @@ internal static class Packages
             throw new InvalidDataException(
                 "Repository publisher identity mismatch.");
 
+        AcceptRepositoryRevision(root, index, data);
+
         return index;
     }
 
@@ -5154,6 +5156,190 @@ internal static class Packages
             });
     }
 
+    private const int RevisionStateLimit = 1024;
+
+    private sealed record RevisionState(
+        long Revision,
+        string Sha256);
+
+    private static void RequireRevisionDirectory(
+        string directory)
+    {
+        if (Directory.Exists(directory) ||
+            File.Exists(directory))
+        {
+            RejectLink(directory);
+        }
+
+        Directory.CreateDirectory(directory);
+        RejectLink(directory);
+    }
+
+    private static RevisionState ReadRevisionState(
+        string path)
+    {
+        RejectLink(path);
+
+        byte[] data =
+            ReadBoundedFile(
+                path, RevisionStateLimit);
+
+        RevisionState state =
+            JsonSerializer.Deserialize<RevisionState>(
+                data, JsonOptions)
+            ?? throw new InvalidDataException(
+                "Missing repository revision state.");
+
+        if (state.Revision <= 0 ||
+            state.Sha256 is null ||
+            !Regex.IsMatch(
+                state.Sha256,
+                @"\A[0-9a-f]{64}\z"))
+        {
+            throw new InvalidDataException(
+                "Invalid repository revision state.");
+        }
+
+        return state;
+    }
+
+    private static void PublishRevisionState(
+        string directory,
+        string destination,
+        RevisionState state)
+    {
+        byte[] data =
+            JsonSerializer.SerializeToUtf8Bytes(
+                state, JsonOptions);
+
+        string temporary = Path.Combine(
+            directory,
+            ".revision-" +
+            Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            WriteNewFile(temporary, data);
+
+            File.Move(
+                temporary,
+                destination,
+                overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+    }
+
+    private static void AcceptRepositoryRevision(
+        string root,
+        RepositoryIndex index,
+        byte[] authenticatedData)
+    {
+        string? expectedRepository =
+            Environment.GetEnvironmentVariable(
+                "EVIX_REPOSITORY_ID");
+
+        if (expectedRepository is not null)
+            ValidateId(expectedRepository);
+
+        RejectLink(root);
+
+        string revisions =
+            Path.Combine(root, ".revisions");
+
+        if (Directory.Exists(revisions) ||
+            File.Exists(revisions))
+        {
+            RejectLink(revisions);
+        }
+
+        if (File.Exists(revisions))
+            throw new InvalidDataException(
+                "Invalid repository revision directory.");
+
+        string publisherDirectory =
+            Path.Combine(
+                revisions, index.Publisher);
+
+        if (Directory.Exists(publisherDirectory) ||
+            File.Exists(publisherDirectory))
+        {
+            RejectLink(publisherDirectory);
+        }
+
+        if (File.Exists(publisherDirectory))
+            throw new InvalidDataException(
+                "Invalid publisher revision directory.");
+
+        if (index.Format == RepositoryFormat)
+        {
+            if (expectedRepository is not null ||
+                Directory.Exists(publisherDirectory))
+            {
+                throw new InvalidDataException(
+                    "Legacy repository index downgrade rejected.");
+            }
+
+            return;
+        }
+
+        if (expectedRepository is null)
+            throw new InvalidOperationException(
+                "EVIX_REPOSITORY_ID is required for revisioned indexes.");
+
+        if (index.Repository != expectedRepository)
+            throw new InvalidDataException(
+                "Repository identity mismatch.");
+
+        long revision = index.Revision!.Value;
+
+        string digest =
+            Convert.ToHexString(
+                SHA256.HashData(authenticatedData))
+            .ToLowerInvariant();
+
+        RequireRevisionDirectory(revisions);
+        RequireRevisionDirectory(publisherDirectory);
+
+        string path =
+            Path.Combine(
+                publisherDirectory,
+                expectedRepository + ".json");
+
+        if (Directory.Exists(path))
+            throw new InvalidDataException(
+                "Invalid repository revision state path.");
+
+        if (File.Exists(path))
+        {
+            RevisionState previous =
+                ReadRevisionState(path);
+
+            if (revision < previous.Revision)
+                throw new InvalidDataException(
+                    $"Repository rollback rejected: " +
+                    $"received={revision}; " +
+                    $"accepted={previous.Revision}");
+
+            if (revision == previous.Revision)
+            {
+                if (digest != previous.Sha256)
+                    throw new InvalidDataException(
+                        $"Repository revision conflict: {revision}");
+
+                return;
+            }
+        }
+
+        PublishRevisionState(
+            publisherDirectory,
+            path,
+            new RevisionState(revision, digest));
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -5271,6 +5457,9 @@ internal static class Packages
         output.WriteLine(
             "epkg repo build-v2 INDEX KEY_ID " +
             "REPOSITORY REVISION ARCHIVE [ARCHIVE ...]");
+
+        output.WriteLine(
+            "EVIX_REPOSITORY_ID: expected ID for EVIX-INDEX-2");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
