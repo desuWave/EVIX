@@ -2795,7 +2795,8 @@ internal static class Packages
 
         if (args[2] is "remote-list" or
             "remote-find" or "remote-install" or
-            "remote-plan" or "remote-install-tree")
+            "remote-plan" or "remote-install-tree" or
+            "remote-install-tree-proof")
         {
             return RemoteRepositoryCommand(
                 root, args, output);
@@ -3374,7 +3375,8 @@ internal static class Packages
     {
         bool install =
             args[2] is "remote-install" or
-                "remote-plan" or "remote-install-tree";
+                "remote-plan" or "remote-install-tree" or
+                "remote-install-tree-proof";
 
         bool find =
             args[2] == "remote-find";
@@ -3488,7 +3490,8 @@ internal static class Packages
             }
 
             if (args[2] is "remote-plan" or
-                "remote-install-tree")
+                "remote-install-tree" or
+                "remote-install-tree-proof")
             {
                 RepositoryPlan plan =
                     ResolveRepositoryPlan(
@@ -3498,6 +3501,18 @@ internal static class Packages
                 {
                     DescribeRepositoryPlan(
                         plan, output);
+
+                    return 0;
+                }
+
+                if (args[2] == "remote-install-tree-proof")
+                {
+                    ExecuteRemoteProofPlan(
+                        root, index, plan,
+                        client, repository, output);
+
+                    output.WriteLine(
+                        "REMOTE_PROVENANCE_TREE_INSTALLATION=PASS");
 
                     return 0;
                 }
@@ -4978,6 +4993,104 @@ internal static class Packages
             "PROVENANCE_TREE_INSTALLATION=PASS");
     }
 
+    private static byte[] DownloadRepositorySidecar(
+        System.Net.Http.HttpClient client,
+        Uri repository,
+        string name,
+        int limit,
+        int? expected,
+        TextWriter output)
+    {
+        using MemoryStream data = new();
+
+        DownloadRepositoryFile(
+            client,
+            repository,
+            name,
+            data,
+            limit,
+            expected,
+            output);
+
+        return data.ToArray();
+    }
+
+    private static void ExecuteRemoteProofPlan(
+        string root,
+        RepositoryIndex index,
+        RepositoryPlan plan,
+        System.Net.Http.HttpClient client,
+        Uri repository,
+        TextWriter output)
+    {
+        foreach (PlanEntry item in plan.Entries)
+        {
+            if (item.Installed)
+            {
+                RequireRepositoryProvenance(
+                    root, index.Publisher, item.Package);
+            }
+        }
+
+        using ECDsa key =
+            TrustedKey(root, index.Publisher);
+
+        output.WriteLine("PROVENANCE_POLICY=STRICT");
+
+        ExecuteRepositoryPlan(
+            root,
+            index,
+            plan,
+            (entry, destination) =>
+            {
+                DownloadRepositoryFile(
+                    client,
+                    repository,
+                    entry.Archive,
+                    destination,
+                    entry.Size,
+                    entry.Size,
+                    output);
+            },
+            entry => DownloadRepositorySidecar(
+                client,
+                repository,
+                entry.Archive + ".sig",
+                SignatureSize,
+                SignatureSize,
+                output),
+            output,
+            (entry, snapshot) =>
+            {
+                byte[] data = DownloadRepositorySidecar(
+                    client,
+                    repository,
+                    entry.Archive + ".evpp",
+                    ProofLimit,
+                    null,
+                    output);
+
+                byte[] signature = DownloadRepositorySidecar(
+                    client,
+                    repository,
+                    entry.Archive + ".evpp.sig",
+                    SignatureSize,
+                    SignatureSize,
+                    output);
+
+                Action<string> prepare =
+                    PrepareRepositoryProof(
+                        key, index.Publisher,
+                        entry, snapshot,
+                        data, signature);
+
+                output.WriteLine(
+                    $"BATCH_PROVENANCE_VERIFIED={entry.Id}");
+
+                return prepare;
+            });
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -5088,6 +5201,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo install-tree-proof INDEX KEY_ID SIGNATURE ID VERSION");
+
+        output.WriteLine(
+            "epkg repo remote-install-tree-proof URL KEY_ID ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
