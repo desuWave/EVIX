@@ -1,0 +1,398 @@
+package org.evix.android;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.os.Build;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.view.View;
+import android.view.Gravity;
+import android.view.WindowInsets;
+import android.widget.*;
+import android.text.InputType;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+
+import java.io.*;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+public final class MainActivity extends Activity {
+    private TextView output;
+    private EditText input;
+    private ScrollView scroll;
+
+    private final StringBuilder history =
+        new StringBuilder();
+
+    private boolean busy;
+
+    private static final int GREEN =
+        Color.rgb(134, 239, 172);
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.rgb(16, 18, 20));
+
+        int pad = dp(12);
+        root.setPadding(pad, pad, pad, pad);
+
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(
+                pad + insets.getSystemWindowInsetLeft(),
+                pad + insets.getSystemWindowInsetTop(),
+                pad + insets.getSystemWindowInsetRight(),
+                pad + insets.getSystemWindowInsetBottom());
+
+            return insets;
+        });
+
+        TextView title = new TextView(this);
+        title.setText("EVIX");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(25);
+        title.setTypeface(Typeface.MONOSPACE);
+        root.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Micro System | Android Host 006A");
+        subtitle.setTextColor(Color.LTGRAY);
+        subtitle.setTextSize(12);
+        root.addView(subtitle);
+
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+
+        output = new TextView(this);
+        output.setTypeface(Typeface.MONOSPACE);
+        output.setTextColor(GREEN);
+        output.setTextSize(12);
+        output.setTextIsSelectable(true);
+        output.setGravity(Gravity.TOP);
+
+        scroll.addView(output);
+
+        root.addView(scroll,
+            new LinearLayout.LayoutParams(-1, 0, 1));
+
+        input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTypeface(Typeface.MONOSPACE);
+        input.setTextColor(GREEN);
+        input.setHintTextColor(Color.GRAY);
+        input.setHint("EVIX $");
+
+        input.setInputType(
+            InputType.TYPE_CLASS_TEXT |
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+
+        root.addView(input,
+            new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout buttons = new LinearLayout(this);
+
+        addButton(buttons, "RUN", this::executeInput);
+
+        addButton(buttons, "COPY", () -> {
+            ClipboardManager clipboard =
+                (ClipboardManager)getSystemService(
+                    Context.CLIPBOARD_SERVICE);
+
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText(
+                    "EVIX", history.toString()));
+
+            Toast.makeText(this, "Copied",
+                Toast.LENGTH_SHORT).show();
+        });
+
+        addButton(buttons, "CLEAR", () -> {
+            history.setLength(0);
+            output.setText("");
+        });
+
+        root.addView(buttons);
+
+        input.setOnEditorActionListener((v, id, event) -> {
+            executeInput();
+            return true;
+        });
+
+        setContentView(root);
+
+        append("EVIX.Android 0.2.28");
+        append("HOST=READY");
+        append("ANDROID_API=" + Build.VERSION.SDK_INT);
+        append("ABI=" + Build.SUPPORTED_ABIS[0]);
+        append("RUNTIME=NOT_CONNECTED");
+        append("Type help for available commands.");
+
+        runTask(this::verifyCore);
+    }
+
+    private void addButton(
+        LinearLayout row, String label, Runnable action) {
+
+        Button button = new Button(this);
+        button.setText(label);
+        button.setOnClickListener(v -> action.run());
+
+        row.addView(button,
+            new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private int dp(int value) {
+        return Math.round(value *
+            getResources().getDisplayMetrics().density);
+    }
+
+    private void append(String text) {
+        history.append(text).append('\n');
+
+        if (history.length() > 32768)
+            history.delete(0, history.length() - 32768);
+
+        output.setText(history.toString());
+
+        scroll.post(() ->
+            scroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void executeInput() {
+        String command = input.getText().toString().trim();
+
+        if (command.isEmpty())
+            return;
+
+        if (busy) {
+            append("HOST_BUSY");
+            return;
+        }
+
+        input.setText("");
+        append("EVIX $ " + command);
+
+        switch (command) {
+            case "help":
+                append("help version host verify storage");
+                append("selftest uname id pwd clear");
+                break;
+
+            case "version":
+                append("EVIX.Android 0.2.28");
+                append("HOST_VERSION=006A");
+                break;
+
+            case "host":
+                append("ANDROID_API=" +
+                    Build.VERSION.SDK_INT);
+                append("ABI=" + Build.SUPPORTED_ABIS[0]);
+                append("PACKAGE=" + getPackageName());
+                append("RUNTIME=NOT_CONNECTED");
+                break;
+
+            case "verify":
+                runTask(this::verifyCore);
+                break;
+
+            case "storage":
+                append(getFilesDir().getAbsolutePath());
+                append("FREE_BYTES=" +
+                    getFilesDir().getUsableSpace());
+                break;
+
+            case "selftest":
+                runTask(this::storageTest);
+                break;
+
+            case "uname":
+                runTask(() -> systemCommand("uname", "-a"));
+                break;
+
+            case "id":
+                runTask(() -> systemCommand("id"));
+                break;
+
+            case "pwd":
+                runTask(() -> systemCommand("pwd"));
+                break;
+
+            case "clear":
+                history.setLength(0);
+                output.setText("");
+                break;
+
+            default:
+                append("EVIX_RUNTIME_NOT_CONNECTED");
+                append("Type help.");
+        }
+    }
+
+    private interface HostTask {
+        String run() throws Exception;
+    }
+
+    private void runTask(HostTask task) {
+        if (busy)
+            return;
+
+        busy = true;
+
+        new Thread(() -> {
+            String result;
+
+            try {
+                result = task.run();
+            } catch (Exception ex) {
+                result = "HOST_ERROR=" +
+                    ex.getClass().getSimpleName() +
+                    ": " + ex.getMessage();
+            }
+
+            final String message = result;
+
+            runOnUiThread(() -> {
+                append(message);
+                busy = false;
+            });
+        }).start();
+    }
+
+    private byte[] asset(String name) throws Exception {
+        try (
+            InputStream stream = getAssets().open(name);
+            ByteArrayOutputStream data =
+                new ByteArrayOutputStream()
+        ) {
+            byte[] buffer = new byte[4096];
+            int count;
+
+            while ((count = stream.read(buffer)) != -1) {
+                if (data.size() + count > 1048576)
+                    throw new IOException("Asset exceeds limit");
+
+                data.write(buffer, 0, count);
+            }
+
+            return data.toByteArray();
+        }
+    }
+
+    private String digest(byte[] data) throws Exception {
+        byte[] hash =
+            MessageDigest.getInstance("SHA-256")
+                .digest(data);
+
+        StringBuilder text = new StringBuilder(64);
+
+        for (byte value : hash)
+            text.append(String.format(
+                java.util.Locale.ROOT,
+                "%02x", value & 255));
+
+        return text.toString();
+    }
+
+    private String verifyCore() throws Exception {
+        byte[] core = asset("EVIX.dll");
+        byte[] nativeCode = asset("evix-pty");
+
+        String coreHash = digest(core);
+        String nativeHash = digest(nativeCode);
+
+        boolean valid =
+            core.length == 164864 &&
+            nativeCode.length == 7408 &&
+            coreHash.equals(
+                "9d4358fc30f96200aff330a3ec8784420e896d35e1e02eccaaee1696c13aa55d") &&
+            nativeHash.equals(
+                "07dc53685ec1633aa5774fc5375070065063eb7e4c47642d95482f7ad66c111d");
+
+        return "CORE_BYTES=" + core.length +
+            "\nNATIVE_BYTES=" + nativeCode.length +
+            "\nCORE_SHA256=" + coreHash +
+            "\nNATIVE_SHA256=" + nativeHash +
+            "\nEMBEDDED_CORE_INTEGRITY=" +
+            (valid ? "PASS" : "FAIL");
+    }
+
+    private String storageTest() throws Exception {
+        File file = File.createTempFile(
+            "evix-", ".probe", getFilesDir());
+
+        byte[] expected =
+            "EVIX_STORAGE_TEST".getBytes(
+                StandardCharsets.UTF_8);
+
+        try {
+            try (FileOutputStream stream =
+                new FileOutputStream(file)) {
+
+                stream.write(expected);
+                stream.getFD().sync();
+            }
+
+            byte[] received =
+                new byte[expected.length];
+
+            try (DataInputStream stream =
+                new DataInputStream(
+                    new FileInputStream(file))) {
+
+                stream.readFully(received);
+
+                if (stream.read() != -1)
+                    return "PRIVATE_STORAGE=FAIL";
+            }
+
+            return "PRIVATE_STORAGE=" +
+                (Arrays.equals(expected, received)
+                    ? "PASS" : "FAIL");
+        } finally {
+            file.delete();
+        }
+    }
+
+    private String systemCommand(String... args)
+        throws Exception {
+
+        String[] command = args.clone();
+        command[0] = "/system/bin/" + command[0];
+
+        Process child = new ProcessBuilder(command)
+            .directory(getFilesDir())
+            .redirectErrorStream(true)
+            .start();
+
+        try {
+            child.getOutputStream().close();
+
+            StringBuilder result = new StringBuilder();
+
+            try (BufferedReader reader =
+                new BufferedReader(
+                    new InputStreamReader(
+                        child.getInputStream(),
+                        StandardCharsets.UTF_8))) {
+
+                String line;
+
+                while ((line = reader.readLine()) != null) {
+                    if (result.length() + line.length() < 8192)
+                        result.append(line).append('\n');
+                }
+            }
+
+            return result.toString() +
+                "EXIT_STATUS=" + child.waitFor();
+        } finally {
+            child.destroy();
+        }
+    }
+}
