@@ -2823,6 +2823,13 @@ internal static class Packages
             return 0;
         }
 
+        if (args[2] == "install-tree-proof")
+        {
+            InstallRepositoryProofTree(
+                root, args, output);
+            return 0;
+        }
+
         bool find = args[2] == "find";
 
         if (!find && args[2] != "list")
@@ -3869,7 +3876,9 @@ internal static class Packages
         RepositoryPlan plan,
         Action<RepositoryEntry, Stream> acquire,
         Func<RepositoryEntry, byte[]> signatureProvider,
-        TextWriter output)
+        TextWriter output,
+        Func<RepositoryEntry, Stream, Action<string>>?
+            prepareProvenance = null)
     {
         if (plan.ArchiveBytes > BatchArchiveLimit)
         {
@@ -3912,7 +3921,8 @@ internal static class Packages
             Directory.CreateDirectory(workspace);
         }
 
-        List<(RepositoryEntry Entry, FileStream Snapshot)>
+        List<(RepositoryEntry Entry, FileStream Snapshot,
+            Action<string>? PrepareStage)>
             verified = new();
 
         List<string> attempted = new();
@@ -3966,7 +3976,9 @@ internal static class Packages
                         signature);
 
                     verified.Add(
-                        (entry, snapshot));
+                        (entry, snapshot,
+                         prepareProvenance?.Invoke(
+                             entry, snapshot)));
 
                     output.WriteLine(
                         $"BATCH_ARCHIVE_VERIFIED={entry.Id} " +
@@ -4007,7 +4019,8 @@ internal static class Packages
                     InstallArchive(
                         root,
                         item.Snapshot,
-                        output);
+                        output,
+                        item.PrepareStage);
 
                     output.WriteLine(
                         $"BATCH_ACQUIRED={item.Entry.Id} " +
@@ -4023,6 +4036,13 @@ internal static class Packages
                         PackagePath(
                             root, item.Package.Id),
                         item.Package.Id);
+
+                    if (prepareProvenance is not null)
+                    {
+                        RequireRepositoryProvenance(
+                            root, index.Publisher,
+                            item.Package);
+                    }
                 }
             }
             catch (Exception installationError)
@@ -4800,6 +4820,164 @@ internal static class Packages
             "REPOSITORY_PROVENANCE=PASS");
     }
 
+    private static Action<string> PrepareRepositoryProof(
+        ECDsa key,
+        string publisher,
+        RepositoryEntry entry,
+        Stream snapshot,
+        byte[] data,
+        byte[] signature)
+    {
+        ProvenanceProof proof =
+            AuthenticateProof(
+                key, publisher, data, signature);
+
+        if (proof.ArchiveSize != entry.Size ||
+            proof.ArchiveSha256 != entry.Sha256 ||
+            snapshot.Length != proof.ArchiveSize ||
+            StreamDigest(snapshot) != proof.ArchiveSha256)
+        {
+            throw new InvalidDataException(
+                $"Repository provenance archive mismatch: {entry.Id}");
+        }
+
+        Manifest manifest =
+            ReadProofArchive(snapshot);
+
+        if (!SameManifest(manifest, proof.Component) ||
+            manifest.Id != entry.Id ||
+            manifest.Version != entry.Version ||
+            !SameDependencies(
+                manifest.Dependencies, entry.Dependencies))
+        {
+            throw new InvalidDataException(
+                $"Repository provenance manifest mismatch: {entry.Id}");
+        }
+
+        snapshot.Position = 0;
+
+        return stage =>
+        {
+            WriteNewFile(
+                Path.Combine(stage, StoredProofName),
+                data);
+
+            WriteNewFile(
+                Path.Combine(stage, StoredProofSignatureName),
+                signature);
+        };
+    }
+
+    private static byte[] ReadRepositorySidecar(
+        string directory,
+        string name,
+        int limit)
+    {
+        string path = Path.Combine(directory, name);
+
+        RejectLink(path);
+
+        return ReadBoundedFile(path, limit);
+    }
+
+    private static void InstallRepositoryProofTree(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 8);
+
+        string indexPath =
+            Path.GetFullPath(args[3]);
+
+        RepositoryIndex index =
+            ReadRepositoryIndex(
+                root, indexPath, args[4], args[5]);
+
+        RepositoryPlan plan =
+            ResolveRepositoryPlan(
+                root, index, args[6], args[7]);
+
+        // Verify all KEEP components before acquisition.
+        foreach (PlanEntry item in plan.Entries)
+        {
+            if (item.Installed)
+            {
+                RequireRepositoryProvenance(
+                    root, index.Publisher, item.Package);
+            }
+        }
+
+        string directory =
+            Path.GetDirectoryName(indexPath)
+            ?? throw new InvalidDataException(
+                "Missing repository directory.");
+
+        RejectLink(directory);
+
+        using ECDsa key =
+            TrustedKey(root, index.Publisher);
+
+        output.WriteLine(
+            $"REPOSITORY_PUBLISHER={index.Publisher}");
+
+        output.WriteLine("INDEX_AUTHENTICATED=PASS");
+        output.WriteLine("PROVENANCE_POLICY=STRICT");
+
+        ExecuteRepositoryPlan(
+            root,
+            index,
+            plan,
+            (entry, destination) =>
+            {
+                string path =
+                    Path.Combine(directory, entry.Archive);
+
+                RejectLink(path);
+
+                using FileStream source =
+                    OpenSignedArchive(path);
+
+                if (source.Length != entry.Size)
+                    throw new InvalidDataException(
+                        "Repository archive size mismatch.");
+
+                CopyRepositoryArchive(
+                    source, destination, entry.Size);
+            },
+            entry => ReadRepositorySidecar(
+                directory,
+                entry.Archive + ".sig",
+                SignatureSize),
+            output,
+            (entry, snapshot) =>
+            {
+                byte[] data = ReadRepositorySidecar(
+                    directory,
+                    entry.Archive + ".evpp",
+                    ProofLimit);
+
+                byte[] signature = ReadRepositorySidecar(
+                    directory,
+                    entry.Archive + ".evpp.sig",
+                    SignatureSize);
+
+                Action<string> prepare =
+                    PrepareRepositoryProof(
+                        key, index.Publisher,
+                        entry, snapshot,
+                        data, signature);
+
+                output.WriteLine(
+                    $"BATCH_PROVENANCE_VERIFIED={entry.Id}");
+
+                return prepare;
+            });
+
+        output.WriteLine(
+            "PROVENANCE_TREE_INSTALLATION=PASS");
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -4907,6 +5085,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo verify-tree INDEX KEY_ID SIGNATURE ID VERSION");
+
+        output.WriteLine(
+            "epkg repo install-tree-proof INDEX KEY_ID SIGNATURE ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
