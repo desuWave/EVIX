@@ -5486,6 +5486,195 @@ internal static class Packages
         File.Delete(path);
     }
 
+    private static TransactionJournal ReadTransaction(
+        string path)
+    {
+        RejectLink(path);
+
+        if (Directory.Exists(path))
+            throw new InvalidDataException(
+                "Invalid transaction journal path.");
+
+        byte[] data = ReadBoundedFile(
+            path, TransactionLimit);
+
+        TransactionJournal journal =
+            JsonSerializer.Deserialize<TransactionJournal>(
+                data, JsonOptions)
+            ?? throw new InvalidDataException(
+                "Missing transaction journal.");
+
+        ValidateTransaction(journal);
+
+        return journal;
+    }
+
+    private static void ValidateRecoveryTarget(
+        string path)
+    {
+        if (!TransactionEntryExists(path))
+            return;
+
+        RejectLink(path);
+
+        if (!Directory.Exists(path))
+            throw new InvalidDataException(
+                $"Invalid transaction destination: {path}");
+    }
+
+    private static bool IsRecoveryTemporary(
+        string name)
+    {
+        return Regex.IsMatch(
+            name,
+            @"\A\.(stage|batch|remote|acquire|proof|transaction)-" +
+            @"[0-9a-f]{32}\z");
+    }
+
+    private static List<string> RecoveryTemporaries(
+        string root)
+    {
+        List<string> paths = new();
+
+        foreach (string path in
+            Directory.EnumerateFileSystemEntries(root))
+        {
+            string name = Path.GetFileName(path);
+
+            if (!IsRecoveryTemporary(name))
+                continue;
+
+            RejectLink(path);
+            paths.Add(path);
+        }
+
+        return paths;
+    }
+
+    private static int CleanRecoveryTemporaries(
+        List<string> paths,
+        TextWriter diagnostics)
+    {
+        int removed = 0;
+
+        foreach (string path in paths)
+        {
+            if (!TransactionEntryExists(path))
+                continue;
+
+            RejectLink(path);
+
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+            else
+                File.Delete(path);
+
+            diagnostics.WriteLine(
+                $"RECOVERY_TEMP_REMOVED={Path.GetFileName(path)}");
+
+            removed++;
+        }
+
+        return removed;
+    }
+
+    private static void RecoverStore(
+        string root,
+        TextWriter diagnostics)
+    {
+        RejectLink(root);
+
+        string path = TransactionPath(root);
+
+        TransactionJournal? journal = null;
+
+        if (TransactionEntryExists(path))
+            journal = ReadTransaction(path);
+
+        List<string> temporaries =
+            RecoveryTemporaries(root);
+
+        // Validate every destination before mutation.
+        if (journal is not null)
+        {
+            foreach (string id in journal.Packages)
+            {
+                ValidateRecoveryTarget(
+                    PackagePath(root, id));
+            }
+        }
+
+        List<FileStream> leases = new();
+
+        try
+        {
+            // Existing component sessions must not
+            // be disrupted by recovery.
+            if (journal is not null)
+            {
+                foreach (string id in journal.Packages)
+                {
+                    if (Directory.Exists(
+                            PackagePath(root, id)))
+                    {
+                        leases.Add(
+                            OpenLease(root, id, true));
+                    }
+                }
+            }
+
+            int removed = 0;
+
+            if (journal is not null)
+            {
+                for (int i = journal.Packages.Length - 1;
+                     i >= 0; i--)
+                {
+                    string id = journal.Packages[i];
+                    string directory = PackagePath(root, id);
+
+                    if (!TransactionEntryExists(directory))
+                        continue;
+
+                    ValidateRecoveryTarget(directory);
+
+                    Directory.Delete(
+                        directory, recursive: true);
+
+                    diagnostics.WriteLine(
+                        $"RECOVERY_REMOVED={id}");
+
+                    removed++;
+                }
+            }
+
+            int cleaned = CleanRecoveryTemporaries(
+                temporaries, diagnostics);
+
+            // The journal remains authoritative until
+            // every recovery operation has succeeded.
+            if (journal is not null)
+                CompleteTransaction(path);
+
+            if (journal is not null || cleaned != 0)
+            {
+                diagnostics.WriteLine(
+                    $"RECOVERY_PACKAGES={removed}");
+
+                diagnostics.WriteLine(
+                    $"RECOVERY_TEMPORARIES={cleaned}");
+
+                diagnostics.WriteLine(
+                    "RECOVERY=PASS");
+            }
+        }
+        finally
+        {
+            foreach (FileStream lease in leases)
+                lease.Dispose();
+        }
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -5607,6 +5796,7 @@ internal static class Packages
         output.WriteLine(
             "EVIX_REPOSITORY_ID: expected ID for EVIX-INDEX-2");
 
+        output.WriteLine("epkg recover");
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
         output.WriteLine("epkg verify ID");
@@ -5669,7 +5859,16 @@ internal static class Packages
         using FileStream storeLock =
             LockStore(root);
 
-        RequireNoPendingTransaction(root);
+        if (args[1] == "recover")
+            RequireArguments(args, 2);
+
+        RecoverStore(root, Console.Error);
+
+        if (args[1] == "recover")
+        {
+            output.WriteLine("STORE_RECOVERY=PASS");
+            return 0;
+        }
 
         switch (args[1])
         {
