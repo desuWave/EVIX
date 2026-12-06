@@ -2206,6 +2206,264 @@ internal static class Packages
         }
     }
 
+    private const int PublisherLimit = 1024;
+
+    private static void ValidateKeyId(
+        string id)
+    {
+        if (!Regex.IsMatch(
+            id, @"\A[0-9a-f]{64}\z"))
+        {
+            throw new ArgumentException(
+                "Invalid publisher key ID.");
+        }
+    }
+
+    private static string PublisherDirectory(
+        string root)
+    {
+        RejectLink(root);
+
+        string directory =
+            Path.Combine(root, ".publishers");
+
+        if (Directory.Exists(directory) ||
+            File.Exists(directory))
+        {
+            RejectLink(directory);
+
+            if (!Directory.Exists(directory))
+                throw new InvalidDataException(
+                    "Invalid publisher registry.");
+        }
+        else
+        {
+            Directory.CreateDirectory(directory);
+
+            RejectLink(directory);
+        }
+
+        return directory;
+    }
+
+    private static string PublisherPath(
+        string root, string id)
+    {
+        ValidateKeyId(id);
+
+        return Path.Combine(
+            PublisherDirectory(root),
+            id + ".pem");
+    }
+
+    private static ECDsa TrustedKey(
+        string root, string id)
+    {
+        string path = PublisherPath(root, id);
+
+        if (!File.Exists(path))
+            throw new InvalidOperationException(
+                $"Publisher is not trusted: {id}");
+
+        RejectLink(path);
+
+        ECDsa key = ReadSigningKey(path, false);
+
+        try
+        {
+            if (KeyFingerprint(key) != id)
+                throw new InvalidDataException(
+                    "Publisher key identity mismatch.");
+
+            return key;
+        }
+        catch
+        {
+            key.Dispose();
+
+            throw;
+        }
+    }
+
+    private static void AddPublisher(
+        string root,
+        string publicPath,
+        TextWriter output)
+    {
+        using ECDsa key =
+            ReadSigningKey(publicPath, false);
+
+        string id = KeyFingerprint(key);
+
+        string path = PublisherPath(root, id);
+
+        if (File.Exists(path) ||
+            Directory.Exists(path))
+        {
+            throw new IOException(
+                "Publisher is already registered.");
+        }
+
+        int count = Directory
+            .EnumerateFileSystemEntries(
+                PublisherDirectory(root))
+            .Take(PublisherLimit + 1)
+            .Count();
+
+        if (count >= PublisherLimit)
+            throw new InvalidOperationException(
+                "Publisher registry limit reached.");
+
+        byte[] encoded =
+            System.Text.Encoding.UTF8.GetBytes(
+                key.ExportSubjectPublicKeyInfoPem());
+
+        WriteNewFile(path, encoded);
+
+        output.WriteLine($"KEY_ID={id}");
+
+        output.WriteLine(
+            $"TRUST_ADDED={id}");
+    }
+
+    private static void ListPublishers(
+        string root, TextWriter output)
+    {
+        string directory =
+            PublisherDirectory(root);
+
+        string[] entries = Directory
+            .EnumerateFileSystemEntries(directory)
+            .Take(PublisherLimit + 1)
+            .OrderBy(
+                item => item,
+                StringComparer.Ordinal)
+            .ToArray();
+
+        if (entries.Length > PublisherLimit)
+            throw new InvalidDataException(
+                "Publisher registry exceeds limit.");
+
+        foreach (string entry in entries)
+        {
+            if (Directory.Exists(entry) ||
+                Path.GetExtension(entry) != ".pem")
+            {
+                throw new InvalidDataException(
+                    "Invalid publisher registry entry.");
+            }
+
+            string id = Path.GetFileNameWithoutExtension(
+                entry);
+
+            using ECDsa key =
+                TrustedKey(root, id);
+
+            output.WriteLine(
+                $"TRUSTED={id} ALGORITHM=ECDSA-P256");
+        }
+
+        output.WriteLine(
+            $"PUBLISHERS={entries.Length}");
+    }
+
+    private static int TrustCommand(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        if (args.Length < 3)
+            throw new ArgumentException(
+                "Usage: epkg trust add|list|remove");
+
+        switch (args[2])
+        {
+            case "add":
+                RequireArguments(args, 4);
+
+                AddPublisher(
+                    root, args[3], output);
+
+                return 0;
+
+            case "list":
+                RequireArguments(args, 3);
+
+                ListPublishers(root, output);
+
+                return 0;
+
+            case "remove":
+            {
+                RequireArguments(args, 4);
+
+                string id = args[3];
+
+                string path =
+                    PublisherPath(root, id);
+
+                if (!File.Exists(path))
+                    throw new InvalidOperationException(
+                        $"Publisher is not registered: {id}");
+
+                RejectLink(path);
+
+                File.Delete(path);
+
+                output.WriteLine(
+                    $"TRUST_REMOVED={id}");
+
+                return 0;
+            }
+
+            default:
+                throw new ArgumentException(
+                    "Unknown publisher command.");
+        }
+    }
+
+    private static void InstallTrusted(
+        string root,
+        string archivePath,
+        string publisherId,
+        string signaturePath,
+        TextWriter output)
+    {
+        using ECDsa key =
+            TrustedKey(root, publisherId);
+
+        using FileStream archive =
+            OpenSignedArchive(archivePath);
+
+        byte[] signature = ReadBoundedFile(
+            signaturePath, SignatureSize);
+
+        if (signature.Length != SignatureSize)
+            throw new InvalidDataException(
+                "Expected a 64-byte EVP signature.");
+
+        if (!key.VerifyData(
+            archive,
+            signature,
+            HashAlgorithmName.SHA256,
+            SignatureFormat))
+        {
+            throw new CryptographicException(
+                "EVP signature verification failed.");
+        }
+
+        archive.Position = 0;
+
+        InstallArchive(
+            root, archive, output);
+
+        output.WriteLine(
+            $"KEY_ID={publisherId}");
+
+        output.WriteLine(
+            "TRUSTED_INSTALLATION=PASS");
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -2253,6 +2511,18 @@ internal static class Packages
 
         output.WriteLine(
             "epkg install-signed ARCHIVE PUBLIC SIGNATURE");
+
+        output.WriteLine(
+            "epkg trust add PUBLIC");
+
+        output.WriteLine(
+            "epkg trust list");
+
+        output.WriteLine(
+            "epkg trust remove KEY_ID");
+
+        output.WriteLine(
+            "epkg install-trusted ARCHIVE KEY_ID SIGNATURE");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
@@ -2349,6 +2619,20 @@ internal static class Packages
             case "exec":
                 return ExecuteComponent(
                     root, args, output);
+
+            case "trust":
+                return TrustCommand(
+                    root, args, output);
+
+            case "install-trusted":
+                RequireArguments(args, 5);
+
+                InstallTrusted(
+                    root,
+                    args[2], args[3], args[4],
+                    output);
+
+                return 0;
 
             case "install-signed":
             {
