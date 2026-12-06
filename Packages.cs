@@ -2801,6 +2801,14 @@ internal static class Packages
             return 0;
         }
 
+        if (args[2] == "install-tree")
+        {
+            InstallRepositoryTree(
+                root, args, output);
+
+            return 0;
+        }
+
         bool find = args[2] == "find";
 
         if (!find && args[2] != "list")
@@ -3784,6 +3792,311 @@ internal static class Packages
         DescribeRepositoryPlan(plan, output);
     }
 
+    private const long BatchArchiveLimit =
+        512L * 1024 * 1024;
+
+    private static void ExecuteRepositoryPlan(
+        string root,
+        RepositoryIndex index,
+        RepositoryPlan plan,
+        Action<RepositoryEntry, Stream> acquire,
+        Func<RepositoryEntry, byte[]> signatureProvider,
+        TextWriter output)
+    {
+        if (plan.ArchiveBytes > BatchArchiveLimit)
+        {
+            throw new InvalidDataException(
+                "Repository acquisition exceeds batch limit.");
+        }
+
+        DescribeRepositoryPlan(plan, output);
+
+        if (plan.RequiredPackages == 0)
+        {
+            output.WriteLine("BATCH_VERIFIED=0");
+            output.WriteLine("BATCH_INSTALLED=0");
+            output.WriteLine("BATCH_INSTALLATION=PASS");
+            return;
+        }
+
+        using ECDsa key =
+            TrustedKey(root, index.Publisher);
+
+        RejectLink(root);
+
+        string workspace =
+            Path.Combine(
+                root,
+                ".batch-" +
+                Guid.NewGuid().ToString("N"));
+
+        if (OperatingSystem.IsLinux() ||
+            OperatingSystem.IsAndroid())
+        {
+            Directory.CreateDirectory(
+                workspace,
+                UnixFileMode.UserRead |
+                UnixFileMode.UserWrite |
+                UnixFileMode.UserExecute);
+        }
+        else
+        {
+            Directory.CreateDirectory(workspace);
+        }
+
+        List<(RepositoryEntry Entry, FileStream Snapshot)>
+            verified = new();
+
+        List<string> attempted = new();
+
+        try
+        {
+            // Phase 1: acquire and authenticate
+            // every missing archive before installation.
+
+            foreach (PlanEntry item in plan.Entries)
+            {
+                if (item.Installed)
+                    continue;
+
+                RepositoryEntry entry = item.Package;
+
+                string target =
+                    Path.Combine(
+                        workspace, entry.Archive);
+
+                FileStreamOptions options = new()
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.ReadWrite,
+                    Share = FileShare.None,
+                    Options = FileOptions.DeleteOnClose
+                };
+
+                if (OperatingSystem.IsLinux() ||
+                    OperatingSystem.IsAndroid())
+                {
+                    options.UnixCreateMode =
+                        UnixFileMode.UserRead |
+                        UnixFileMode.UserWrite;
+                }
+
+                FileStream snapshot =
+                    new(target, options);
+
+                try
+                {
+                    acquire(entry, snapshot);
+
+                    byte[] signature =
+                        signatureProvider(entry);
+
+                    VerifyRepositoryArchive(
+                        snapshot,
+                        entry,
+                        key,
+                        signature);
+
+                    verified.Add(
+                        (entry, snapshot));
+
+                    output.WriteLine(
+                        $"BATCH_ARCHIVE_VERIFIED={entry.Id} " +
+                        $"VERSION={entry.Version}");
+                }
+                catch
+                {
+                    snapshot.Dispose();
+                    throw;
+                }
+            }
+
+            output.WriteLine(
+                $"BATCH_VERIFIED={verified.Count}");
+
+            // Phase 2: install in topological order.
+            // Keep the existing package-store lock.
+
+            try
+            {
+                foreach (var item in verified)
+                {
+                    string directory =
+                        PackagePath(
+                            root, item.Entry.Id);
+
+                    if (Directory.Exists(directory) ||
+                        File.Exists(directory))
+                    {
+                        throw new InvalidOperationException(
+                            "Package destination already exists.");
+                    }
+
+                    attempted.Add(item.Entry.Id);
+
+                    item.Snapshot.Position = 0;
+
+                    InstallArchive(
+                        root,
+                        item.Snapshot,
+                        output);
+
+                    output.WriteLine(
+                        $"BATCH_ACQUIRED={item.Entry.Id} " +
+                        $"VERSION={item.Entry.Version}");
+                }
+
+                // Final integrity check before reporting
+                // successful completion of the batch.
+
+                foreach (PlanEntry item in plan.Entries)
+                {
+                    Verify(
+                        PackagePath(
+                            root, item.Package.Id),
+                        item.Package.Id);
+                }
+            }
+            catch (Exception installationError)
+            {
+                List<Exception> rollbackErrors = new();
+
+                for (int i = attempted.Count - 1;
+                     i >= 0; i--)
+                {
+                    string id = attempted[i];
+
+                    try
+                    {
+                        string directory =
+                            PackagePath(root, id);
+
+                        if (Directory.Exists(directory))
+                        {
+                            RejectLink(directory);
+
+                            Directory.Delete(
+                                directory,
+                                recursive: true);
+
+                            output.WriteLine(
+                                $"BATCH_ROLLBACK_REMOVED={id}");
+                        }
+                    }
+                    catch (Exception rollbackError)
+                    {
+                        rollbackErrors.Add(rollbackError);
+                    }
+                }
+
+                if (rollbackErrors.Count != 0)
+                {
+                    rollbackErrors.Insert(
+                        0, installationError);
+
+                    throw new AggregateException(
+                        "Repository batch rollback incomplete.",
+                        rollbackErrors);
+                }
+
+                output.WriteLine(
+                    "BATCH_ROLLBACK=PASS");
+
+                throw;
+            }
+
+            output.WriteLine(
+                $"BATCH_INSTALLED={verified.Count}");
+
+            output.WriteLine(
+                "BATCH_INSTALLATION=PASS");
+        }
+        finally
+        {
+            foreach (var item in verified)
+                item.Snapshot.Dispose();
+
+            Directory.Delete(
+                workspace, recursive: true);
+        }
+    }
+
+    private static void InstallRepositoryTree(
+        string root,
+        string[] args,
+        TextWriter output)
+    {
+        RequireArguments(args, 8);
+
+        string indexPath =
+            Path.GetFullPath(args[3]);
+
+        RepositoryIndex index =
+            ReadRepositoryIndex(
+                root,
+                indexPath,
+                args[4],
+                args[5]);
+
+        RepositoryPlan plan =
+            ResolveRepositoryPlan(
+                root,
+                index,
+                args[6],
+                args[7]);
+
+        string directory =
+            Path.GetDirectoryName(indexPath)
+            ?? throw new InvalidDataException(
+                "Missing repository directory.");
+
+        RejectLink(directory);
+
+        output.WriteLine(
+            $"REPOSITORY_PUBLISHER={index.Publisher}");
+
+        output.WriteLine(
+            "INDEX_AUTHENTICATED=PASS");
+
+        ExecuteRepositoryPlan(
+            root,
+            index,
+            plan,
+            (entry, destination) =>
+            {
+                string path =
+                    Path.Combine(
+                        directory, entry.Archive);
+
+                RejectLink(path);
+
+                using FileStream source =
+                    OpenSignedArchive(path);
+
+                if (source.Length != entry.Size)
+                    throw new InvalidDataException(
+                        "Repository archive size mismatch.");
+
+                CopyRepositoryArchive(
+                    source,
+                    destination,
+                    entry.Size);
+            },
+            entry =>
+            {
+                string path =
+                    Path.Combine(
+                        directory,
+                        entry.Archive + ".sig");
+
+                RejectLink(path);
+
+                return ReadBoundedFile(
+                    path, SignatureSize);
+            },
+            output);
+    }
+
     private static void RequireArguments(
         string[] args, int expected)
     {
@@ -3867,6 +4180,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg repo plan INDEX KEY_ID SIGNATURE ID VERSION");
+
+        output.WriteLine(
+            "epkg repo install-tree INDEX KEY_ID SIGNATURE ID VERSION");
 
         output.WriteLine("epkg list");
         output.WriteLine("epkg info ID");
