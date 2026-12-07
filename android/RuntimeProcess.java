@@ -24,6 +24,9 @@ final class RuntimeProcess {
     private static final AtomicBoolean busy =
         new AtomicBoolean(false);
 
+    private static final int MANAGED_COUNT = 25;
+    private static final int OUTPUT_LIMIT = 65536;
+
     private RuntimeProcess() {}
 
     static boolean acquire() {
@@ -99,17 +102,22 @@ final class RuntimeProcess {
         File runtime = new File(
             context.getFilesDir(), "evruntime");
 
-        File app = new File(
+        File apt = new File(
             context.getFilesDir(), "evapt");
 
+        File core = new File(
+            context.getFilesDir(), "evcore");
+
         directory(runtime);
-        directory(app);
+        directory(apt);
+        directory(core);
 
         AssetManager assets = context.getAssets();
 
         String[] files = assets.list("evruntime");
 
-        if (files == null || files.length != 22)
+        if (files == null ||
+            files.length != MANAGED_COUNT)
             throw new Exception(
                 "Invalid managed runtime inventory");
 
@@ -148,7 +156,12 @@ final class RuntimeProcess {
         copyAsset(
             assets,
             "evapt/EV.Axml.dll",
-            new File(app, "EV.Axml.dll"));
+            new File(apt, "EV.Axml.dll"));
+
+        copyAsset(
+            assets,
+            "EVIX.dll",
+            new File(core, "EVIX.dll"));
 
         return runtime;
     }
@@ -164,7 +177,7 @@ final class RuntimeProcess {
 
             byte[] buffer = new byte[4096];
 
-            int remaining = 65536;
+            int remaining = OUTPUT_LIMIT;
 
             while (remaining > 0) {
 
@@ -184,16 +197,31 @@ final class RuntimeProcess {
             output.toByteArray(),
             StandardCharsets.UTF_8);
 
-        if (file.length() > 65536)
+        if (file.length() > OUTPUT_LIMIT)
             result += "\nOUTPUT_TRUNCATED=YES\n";
 
         return result;
+    }
+
+    private static boolean containsLine(
+        String output,
+        String marker
+    ) {
+        for (String line : output.split("\\r?\\n")) {
+            if (line.equals(marker))
+                return true;
+        }
+
+        return false;
     }
 
     static String execute(
         Context context,
         String operation
     ) throws Exception {
+
+        boolean coreMode =
+            operation.startsWith("core:");
 
         File nativeDir = new File(
             context.getApplicationInfo()
@@ -211,12 +239,18 @@ final class RuntimeProcess {
 
         File assembly = new File(
             context.getFilesDir(),
-            "evapt/EV.Axml.dll");
+            coreMode ?
+                "evcore/EVIX.dll" :
+                "evapt/EV.Axml.dll");
 
         File temporary = new File(
             context.getCacheDir(), "evruntime");
 
+        File home = new File(
+            context.getFilesDir(), "home");
+
         directory(temporary);
+        directory(home);
 
         File report = new File(
             temporary, "execution.log");
@@ -231,34 +265,44 @@ final class RuntimeProcess {
         command.add(runtime.getAbsolutePath());
         command.add(assembly.getAbsolutePath());
 
-        switch (operation) {
+        if (coreMode) {
 
-            case "info":
-            case "list":
-            case "hash":
-            case "manifest":
+            command.add("-c");
+            command.add(operation.substring(5));
 
-                command.add("--apk-" + operation);
-                command.add(apk);
-                break;
+        } else {
 
-            case "resources":
+            switch (operation) {
 
-                command.add("--apk-resources");
-                command.add(apk);
-                command.add(context.getPackageName());
-                break;
+                case "info":
+                case "list":
+                case "hash":
+                case "manifest":
 
-            default:
+                    command.add("--apk-" + operation);
+                    command.add(apk);
+                    break;
 
-                throw new Exception(
-                    "Unsupported operation");
+                case "resources":
+
+                    command.add("--apk-resources");
+                    command.add(apk);
+                    command.add(context.getPackageName());
+                    break;
+
+                default:
+
+                    throw new Exception(
+                        "Unsupported operation");
+            }
         }
 
         ProcessBuilder builder =
             new ProcessBuilder(command);
 
-        builder.directory(runtime);
+        builder.directory(
+            coreMode ? home : runtime);
+
         builder.redirectErrorStream(true);
         builder.redirectOutput(report);
 
@@ -270,7 +314,7 @@ final class RuntimeProcess {
         environment.put("PATH", "/system/bin");
 
         environment.put("HOME",
-            context.getFilesDir().getAbsolutePath());
+            home.getAbsolutePath());
 
         environment.put("TMPDIR",
             temporary.getAbsolutePath());
@@ -299,29 +343,56 @@ final class RuntimeProcess {
 
                 return "RUNTIME_TIMEOUT=YES\n" +
                     readOutput(report) +
-                    "\nEV_APT_MANAGED_EXECUTION=FAIL";
+                    (coreMode ?
+                        "\nCORE_HOST_EXECUTION=FAIL" :
+                        "\nEV_APT_MANAGED_EXECUTION=FAIL");
             }
 
             String result = readOutput(report);
 
             int code = process.exitValue();
 
-            boolean success =
-                code == 0 &&
-                result.contains(
+            boolean hostSuccess =
+                containsLine(result,
                     "EVIX_CLR_HOSTING=PASS") &&
-                result.contains(
-                    "EVIX_CLR_MANAGED_EXIT=0");
+                containsLine(result,
+                    "EVIX_CLR_EXECUTE=0x00000000") &&
+                containsLine(result,
+                    "EVIX_CLR_SHUTDOWN=0x00000000");
 
-            return
+            String header =
                 "ANDROID_UID=" +
                 android.os.Process.myUid() + "\n" +
                 "NATIVE_HOST=" + executable + "\n" +
                 "MANAGED_RUNTIME_DIR=" + runtime + "\n" +
+                "MANAGED_ASSEMBLY=" + assembly + "\n";
+
+            if (coreMode) {
+
+                return header +
+                    "CORE_SESSION_MODE=ONE_SHOT\n" +
+                    result +
+                    "\nCORE_PROCESS_EXIT=" + code +
+                    "\nCORE_HOST_EXECUTION=" +
+                    (hostSuccess ? "PASS" : "FAIL") +
+                    "\nCORE_COMMAND_STATUS=" +
+                    (hostSuccess ?
+                        (code == 0 ? "SUCCESS" : "NONZERO") :
+                        "UNKNOWN");
+
+            }
+
+            boolean aptSuccess =
+                hostSuccess &&
+                code == 0 &&
+                containsLine(result,
+                    "EVIX_CLR_MANAGED_EXIT=0");
+
+            return header +
                 result +
                 "\nRUNTIME_PROCESS_EXIT=" + code +
                 "\nEV_APT_MANAGED_EXECUTION=" +
-                (success ? "PASS" : "FAIL");
+                (aptSuccess ? "PASS" : "FAIL");
 
         } finally {
 

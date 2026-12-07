@@ -11,7 +11,7 @@ archive="$2"
 root="${DOTNET_ROOT:-$PREFIX/lib/dotnet}"
 runtime="$root/shared/Microsoft.NETCore.App/10.0.9"
 
-profile="$PWD/android/tools/EV.APT.portable-profile.txt"
+profile="$PWD/android/tools/EVIX.Core.portable-profile.txt"
 
 stage="$destination/runtime-stage"
 
@@ -107,7 +107,7 @@ cp "$stage/libssl.so.3" \
 cp "$stage/libz.so.1" \
     "$native/libevix_z.so"
 
-test "$(find "$managed" -name '*.dll' | wc -l)" -eq 22
+test "$(find "$managed" -name '*.dll' | wc -l)" -eq 25
 
 test "$(find "$native" -name '*.so' | wc -l)" -eq 7
 

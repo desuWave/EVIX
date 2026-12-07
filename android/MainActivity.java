@@ -123,7 +123,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007B1-R4");
+        subtitle.setText("Micro System | Android Host 007C5-R1");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -224,11 +224,11 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007B1-R4");
+        append("HOST_BUILD=007C5-R1");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
-        append("RUNTIME=NOT_CONNECTED");
+        append("RUNTIME=CORE_ONESHOT_AVAILABLE");
         append("EV_APT=EMBEDDED");
         append("EV_APT_RUNTIME=PROCESS_AVAILABLE");
         append("Type help for available commands.");
@@ -1335,6 +1335,42 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("core")) {
+
+            append("CORE_RUNTIME=AVAILABLE");
+            append("CORE_SESSION_MODE=ONE_SHOT");
+            append("Usage: core COMMAND");
+            append("Example: core echo Hello");
+            append("PTY=NOT_CONNECTED");
+            return;
+        }
+
+        if (command.startsWith("core ")) {
+
+            if (!RuntimeProcess.acquire()) {
+                append("CORE_RUNTIME_BUSY");
+                return;
+            }
+
+            append("CORE_RUNTIME_STARTING");
+
+            Thread worker = new Thread(
+                new ManagedRuntimeTask(
+                    this,
+                    "core:" + command.substring(5)),
+                "EVIX-core-runtime");
+
+            try {
+                worker.start();
+            }
+            catch (RuntimeException ex) {
+                RuntimeProcess.release();
+                append("CORE_RUNTIME_ERROR=" + ex);
+            }
+
+            return;
+        }
+
         if (command.equals("apk info") ||
             command.equals("apk list") ||
             command.equals("apk hash") ||
@@ -1389,7 +1425,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007B1-R4");
+                append("HOST_BUILD=007C5-R1");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1398,7 +1434,7 @@ public final class MainActivity extends Activity {
                     Build.VERSION.SDK_INT);
                 append("ABI=" + Build.SUPPORTED_ABIS[0]);
                 append("PACKAGE=" + getPackageName());
-                append("RUNTIME=NOT_CONNECTED");
+                append("RUNTIME=CORE_ONESHOT_AVAILABLE");
                 break;
 
             case "verify":
@@ -1630,9 +1666,13 @@ public final class MainActivity extends Activity {
             catch (Throwable ex) {
 
                 result =
-                    "EV_APT_RUNTIME_ERROR=" +
+                    (operation.startsWith("core:") ?
+                        "CORE_RUNTIME_ERROR=" :
+                        "EV_APT_RUNTIME_ERROR=") +
                     ex.toString() +
-                    "\nEV_APT_MANAGED_EXECUTION=FAIL";
+                    (operation.startsWith("core:") ?
+                        "\nCORE_HOST_EXECUTION=FAIL" :
+                        "\nEV_APT_MANAGED_EXECUTION=FAIL");
             }
             finally {
                 RuntimeProcess.release();
