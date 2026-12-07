@@ -1,0 +1,62 @@
+RUNTIME_VERSION=10.0.9
+SCOPE=EV.APT-tested-functions
+STATUS=EXPERIMENTAL
+TERMUX_FALLBACK_NOT_EXCLUDED=YES
+MANAGED_COUNT=22
+RUNTIME_BYTES=15484168
+
+[FILES]
+Microsoft.Win32.Primitives.dll
+System.Collections.Concurrent.dll
+System.Collections.dll
+System.Console.dll
+System.IO.Compression.ZipFile.dll
+System.IO.Compression.dll
+System.Linq.dll
+System.Memory.dll
+System.Net.Primitives.dll
+System.Numerics.Vectors.dll
+System.Private.CoreLib.dll
+System.Private.Uri.dll
+System.Private.Xml.Linq.dll
+System.Private.Xml.dll
+System.Runtime.InteropServices.dll
+System.Runtime.dll
+System.Security.Cryptography.dll
+System.Text.Encoding.Extensions.dll
+System.Text.RegularExpressions.dll
+System.Threading.Thread.dll
+System.Threading.dll
+System.Xml.XDocument.dll
+libSystem.IO.Compression.Native.so
+libSystem.Native.so
+libSystem.Security.Cryptography.Native.OpenSsl.so
+libcoreclr.so
+
+[SHA256]
+a5f50bc31d502039d7877d7c6780b949ff79d78826f376a4e43e0c78519b6b4f  ./Microsoft.Win32.Primitives.dll
+b1150f6f2842f330e9f1bee11e3c4d8b72704a59d4bd83f5629440aec8d0402a  ./System.Collections.Concurrent.dll
+8880ab2d07fe547c484adf9242ec2959395895c9e2cd565ecac906022bc90dc2  ./System.Collections.dll
+159705424ea4be334772b7895ad9ecaee370142368828f439c7fa8d84212507b  ./System.Console.dll
+cbf9d988c9d5b8c51caddc8be4bbf0d3a3b2e7eb1aecc55106ee2ccbe13d9c9f  ./System.IO.Compression.ZipFile.dll
+f2b70aaca9548fc3686ed23573dd093dabe58691f792108a971bd3a8a0c12752  ./System.IO.Compression.dll
+f7ca9f941bcaed14caa506cb71feca04b479997da710b9c570c9619a57707fb9  ./System.Linq.dll
+64ae63fa6a89708041a6e2c4194521710734fec718612cfb619aa5eedb892352  ./System.Memory.dll
+7af0e26d7ad95244fbfbee3cb0d1f03f4d57c4a69b577d955e5dd899e0d07f0e  ./System.Net.Primitives.dll
+c7a37fd627cbbbf0f30ab59c584cbe5f4a363f9497e1b5ac66eed054bf67a259  ./System.Numerics.Vectors.dll
+3c4327ca15ba329f3dc1eae2b24225f66741a8e65631ca5dee24c0388884b24b  ./System.Private.CoreLib.dll
+070374ac36dfcff15cbd50fc70f5b256dba428e687338dd32eb588ce89e199ac  ./System.Private.Uri.dll
+4494c4ddeb23960540ada9c3f803ab016f6508fed276c9d217aca8d2c014b09a  ./System.Private.Xml.Linq.dll
+af125f32adfd77b6940620cde7845a0daad9a85e18189b3d985e94d80c58cc55  ./System.Private.Xml.dll
+0d019e1ab9b8d745bd304171442c4f36106365bf4f81e8c92ab07abf42b29b36  ./System.Runtime.InteropServices.dll
+f1e3f4b13f879808c03c3e1137253e1cc994ee0a6d60d6910f59a6d2bd12ac17  ./System.Runtime.dll
+211cbe2921e58767e739d8e28220cd138497abf55f63f766966ad5fffab6c625  ./System.Security.Cryptography.dll
+1e38b0df4034be91e17e459bf8fd8a8bb6c18f861b46530b8255dc09ac7bab66  ./System.Text.Encoding.Extensions.dll
+c016e13815a12a5bdbbe615d6047f3eafd95a6e6afb24da528afa1ebe6383cdc  ./System.Text.RegularExpressions.dll
+552cb331220d833c77c17b2901470fade9cbc09c0da5bd850889f6f1904e6da4  ./System.Threading.Thread.dll
+09d3fc96f9f71ae67ff3ac1f52f063137c5b583088605d8c5284c75a900630f0  ./System.Threading.dll
+4f8d9a96ce9bf87a572464dc91377a8fb3cac70e2be35ca8146984e8e447d69a  ./System.Xml.XDocument.dll
+b543245d02667d5828074b51e8a68d68dee8a88b39b8ed6639ce91fe8d10be6f  ./libSystem.IO.Compression.Native.so
+f88e30907e1355364a0896df76f69b4e02f51b3b7c0f5e546948833fd53597a8  ./libSystem.Native.so
+80e77f7a75253fe30b709614b1839335ee4a0826f2443c52d02165630cacb9ba  ./libSystem.Security.Cryptography.Native.OpenSsl.so
+9bee6debb557fb00f2df149ee9fb2c0f7c04e65f2afd39b0d80d78955ee66256  ./libcoreclr.so
