@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private boolean atlEnabled = true;
     private boolean imeVisible;
     private int atlWidth = 48;
+    private String atlButtons = "auto";
 
     private int appliedLayout = -1;
     private int appliedWidth = -1;
@@ -54,6 +55,12 @@ public final class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 30)
             getWindow().setDecorFitsSystemWindows(false);
+
+        atlButtons = getPreferences(MODE_PRIVATE)
+            .getString("atl_buttons", "auto");
+
+        if (!validButtonMode(atlButtons))
+            atlButtons = "auto";
 
         atlEnabled = getPreferences(MODE_PRIVATE)
             .getBoolean("atl_enabled", true);
@@ -116,7 +123,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 006D4-R1");
+        subtitle.setText("Micro System | Android Host 006D4-R2");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -217,7 +224,7 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006D4-R1");
+        append("HOST_BUILD=006D4-R2");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
@@ -232,10 +239,27 @@ public final class MainActivity extends Activity {
 
         Button button = new Button(this);
         button.setText(label);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+
+        button.setPadding(dp(3), 0, dp(3), 0);
+
+        button.setMaxLines(1);
+        button.setHorizontallyScrolling(false);
+        button.setGravity(Gravity.CENTER);
+
+        button.setEllipsize(
+            android.text.TextUtils.TruncateAt.END);
+
+        button.setAutoSizeTextTypeUniformWithConfiguration(
+            8, 14, 1,
+            android.util.TypedValue.COMPLEX_UNIT_SP);
         button.setOnClickListener(v -> action.run());
 
         row.addView(button,
-            new LinearLayout.LayoutParams(0, -2, 1));
+            new LinearLayout.LayoutParams(0, dp(48), 1));
     }
 
     private void setDisplayMode(int mode) {
@@ -599,6 +623,8 @@ public final class MainActivity extends Activity {
                 append("DISPLAY:");
                 append("  eim normal status navigation full");
                 append("  atl on off reset width");
+                append("  atl buttons");
+                append("  copy");
                 append("VISION:");
                 append("  ev start status stop");
                 append("  ev camera list permit");
@@ -698,6 +724,16 @@ public final class MainActivity extends Activity {
                     "pwd");
                 return;
 
+            case "copy":
+
+                manualPage(
+                    "COPY(1)",
+                    "copy",
+                    "Copy terminal history to the Android clipboard.",
+                    "None.",
+                    "copy");
+                return;
+
             case "clear":
 
                 manualPage(
@@ -722,15 +758,26 @@ public final class MainActivity extends Activity {
             case "atl on":
             case "atl off":
             case "atl width":
+            case "atl buttons":
+            case "atl buttons auto":
+            case "atl buttons hide":
+            case "atl buttons portrait":
+            case "atl buttons landscape":
+            case "atl buttons show":
             case "atl reset":
 
                 manualPage(
                     "ATL(1)",
-                    "atl [on|off|reset|width PERCENT]",
+                    "atl [on|off|reset|width PERCENT]\n" +
+                    "    atl buttons MODE",
                     "Adaptive terminal layout. Automatically hides " +
                     "buttons when the software keyboard is visible.",
                     "Default width=48 percent. Range=30..70. " +
-                    "Settings persist between launches.",
+                    "Settings persist between launches. " +
+                    "Buttons: auto=IME-aware; hide=always hidden; " +
+                    "portrait=hide in portrait; landscape=hide in landscape; " +
+                    "Both orientation modes also hide buttons with IME. " +
+                    "show=always visible. ATL off overrides policy.",
                     "atl on\n" +
                     "    atl width 48\n" +
                     "    atl off\n" +
@@ -874,7 +921,7 @@ public final class MainActivity extends Activity {
         if (controls == null || actionButtons == null)
             return;
 
-        boolean hidden = atlEnabled && imeVisible;
+        boolean hidden = shouldHideButtons();
         boolean horizontal =
             atlEnabled && landscape() && !hidden;
 
@@ -923,7 +970,55 @@ public final class MainActivity extends Activity {
         controls.requestLayout();
     }
 
+    private boolean validButtonMode(String mode) {
+
+        return "auto".equals(mode) ||
+               "hide".equals(mode) ||
+               "portrait".equals(mode) ||
+               "landscape".equals(mode) ||
+               "show".equals(mode);
+    }
+
+    private boolean shouldHideButtons() {
+
+        if (!atlEnabled)
+            return false;
+
+        switch (atlButtons) {
+
+            case "hide":
+                return true;
+
+            case "portrait":
+                return !landscape() || imeVisible;
+
+            case "landscape":
+                return landscape() || imeVisible;
+
+            case "show":
+                return false;
+
+            default:
+                return imeVisible;
+        }
+    }
+
+    private void copyTerminal() {
+
+        ClipboardManager clipboard =
+            (ClipboardManager)getSystemService(
+                Context.CLIPBOARD_SERVICE);
+
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText(
+                "EVIX", history.toString()));
+
+        Toast.makeText(this, "Copied",
+            Toast.LENGTH_SHORT).show();
+    }
+
     private void atlStatus() {
+        append("ATL_BUTTON_MODE=" + atlButtons);
 
         append("ATL=" +
             (atlEnabled ? "ON" : "OFF"));
@@ -945,6 +1040,34 @@ public final class MainActivity extends Activity {
 
     private void atlCommand(String command) {
 
+        if (command.equals("atl buttons")) {
+            append("ATL_BUTTON_MODE=" + atlButtons);
+            append("auto|hide|portrait|landscape|show");
+            return;
+        }
+
+        if (command.startsWith("atl buttons ")) {
+
+            String mode = command.substring(12).trim();
+
+            if (!validButtonMode(mode)) {
+                append("ATL_INVALID_BUTTON_MODE");
+                append("auto|hide|portrait|landscape|show");
+                return;
+            }
+
+            atlButtons = mode;
+
+            getPreferences(MODE_PRIVATE)
+                .edit()
+                .putString("atl_buttons", atlButtons)
+                .apply();
+
+            applyAtl();
+            controls.post(this::atlStatus);
+            return;
+        }
+
         if (command.equals("atl")) {
             atlStatus();
             return;
@@ -957,6 +1080,7 @@ public final class MainActivity extends Activity {
             atlEnabled = false;
 
         } else if (command.equals("atl reset")) {
+            atlButtons = "auto";
             atlEnabled = true;
             atlWidth = 48;
 
@@ -988,6 +1112,7 @@ public final class MainActivity extends Activity {
             .edit()
             .putBoolean("atl_enabled", atlEnabled)
             .putInt("atl_width", atlWidth)
+            .putString("atl_buttons", atlButtons)
             .apply();
 
         applyAtl();
@@ -1183,11 +1308,13 @@ public final class MainActivity extends Activity {
                 append("ev camera status|stop");
                 append("eim normal|status|navigation|full");
                 append("atl on|off|reset|width PERCENT");
+                append("atl buttons auto|hide|portrait|landscape|show");
+                append("copy");
                 break;
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=006D4-R1");
+                append("HOST_BUILD=006D4-R2");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1223,6 +1350,10 @@ public final class MainActivity extends Activity {
 
             case "pwd":
                 runTask(() -> systemCommand("pwd"));
+                break;
+
+            case "copy":
+                copyTerminal();
                 break;
 
             case "clear":
