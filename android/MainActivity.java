@@ -123,7 +123,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 006D4-R2");
+        subtitle.setText("Micro System | Android Host 006D3-APT");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -224,11 +224,13 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006D4-R2");
+        append("HOST_BUILD=006D3-APT");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
+        append("EV_APT=EMBEDDED");
+        append("EV_APT_RUNTIME=NOT_CONNECTED");
         append("Type help for available commands.");
 
         runTask(this::verifyCore);
@@ -617,6 +619,7 @@ public final class MainActivity extends Activity {
 
                 append("EVIX MANUAL INDEX");
                 append("SYSTEM:");
+                append("  apk status");
                 append("  help version host verify");
                 append("  storage selftest uname id pwd");
                 append("  clear exit man");
@@ -632,6 +635,20 @@ public final class MainActivity extends Activity {
                 append("Usage: man COMMAND");
                 append("Example: man ev camera start");
                 append("Runtime commands are not connected.");
+                return;
+
+            case "apk":
+            case "apk status":
+
+                manualPage(
+                    "APK(1)",
+                    "apk [status]",
+                    "EV.APT Android Package Toolkit. " +
+                    "Managed components are embedded in EVIX.",
+                    "Status and asset inventory are available. " +
+                    "Managed execution, editing, signing, " +
+                    "installation and removal are not connected.",
+                    "apk\n    apk status");
                 return;
 
             case "help":
@@ -1297,9 +1314,38 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("apk") ||
+            command.equals("apk status")) {
+
+            append("EV_APT=EMBEDDED");
+            append("EV_APT_RUNTIME=NOT_CONNECTED");
+            append("EV_APT_MANAGED_EXECUTION=PENDING");
+
+            try {
+                for (String file :
+                    getAssets().list("evapt")) {
+
+                    append("EV_APT_ASSET=" + file);
+                }
+            } catch (Exception ex) {
+                append("EV_APT_ERROR=" + ex);
+            }
+
+            append("Use man apk.");
+            return;
+        }
+
+        if (command.startsWith("apk ")) {
+
+            append("EV_APT_RUNTIME_NOT_CONNECTED");
+            append("Use apk status or man apk.");
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
+                append("apk [status]");
                 append("selftest uname id pwd clear");
                 append("exit man [COMMAND]");
                 append("ev start|status|stop");
@@ -1314,7 +1360,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=006D4-R2");
+                append("HOST_BUILD=006D3-APT");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 

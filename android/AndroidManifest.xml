@@ -26,6 +26,7 @@
 
     <application
         android:label="EVIX"
+        android:icon="@drawable/evix"
         android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
 

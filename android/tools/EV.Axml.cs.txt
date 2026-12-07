@@ -15,6 +15,18 @@ if (args.Length == 2 &&
     return;
 }
 
+if (args.Length == 3 && args[0] == "--resources")
+{
+    ResourceCompiler.Generate(args[1],args[2]);
+    return;
+}
+
+if (args.Length == 3 && args[0] == "--apk-resources")
+{
+    ResourceCompiler.ValidateApk(args[1],args[2]);
+    return;
+}
+
 if (args.Length != 4)
     throw new ArgumentException(
         "Usage: manifest attributes styles output");
@@ -333,6 +345,12 @@ byte[] NamespaceNode(ushort type)
 
             return (0x11, flags);
         }
+
+        case "icon":
+            if (value != "@drawable/evix")
+                throw new NotSupportedException(value);
+
+            return (1, ResourceCompiler.IconId);
 
         case "theme":
             if (!value.StartsWith("@android:style/"))
