@@ -1,0 +1,477 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Buffers.Binary;
+using System.Text;
+
+internal static class ApkReader
+{
+    private const int MaxEntries = 65536;
+    private const int MaxManifest = 16 * 1024 * 1024;
+
+    private static ushort U16(byte[] b, int p)
+    {
+        return BinaryPrimitives.ReadUInt16LittleEndian(
+            b.AsSpan(p, 2));
+    }
+
+    private static uint U32(byte[] b, int p)
+    {
+        return BinaryPrimitives.ReadUInt32LittleEndian(
+            b.AsSpan(p, 4));
+    }
+
+    private static void Require(
+        bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidDataException(message);
+    }
+
+    private static string Hash(Stream stream)
+    {
+        return Convert.ToHexString(
+            SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
+    private static byte[] ReadEntry(
+        ZipArchiveEntry entry, int limit)
+    {
+        Require(
+            entry.Length >= 0 &&
+            entry.Length <= limit,
+            "Entry exceeds size limit");
+
+        using var stream = entry.Open();
+
+        byte[] data = new byte[
+            checked((int)entry.Length)];
+
+        stream.ReadExactly(data);
+
+        Require(
+            stream.ReadByte() == -1,
+            "Unexpected entry size");
+
+        return data;
+    }
+
+    private static string ReadUtf16(
+        byte[] data, ref int p, int end)
+    {
+        Require(p + 2 <= end, "String length");
+
+        int length = U16(data, p);
+        p += 2;
+
+        if ((length & 0x8000) != 0)
+        {
+            Require(p + 2 <= end, "Long string length");
+
+            length =
+                ((length & 0x7fff) << 16) |
+                U16(data, p);
+
+            p += 2;
+        }
+
+        Require(
+            (long)p + 2L * length + 2 <= end,
+            "String outside pool");
+
+        string value = Encoding.Unicode.GetString(
+            data, p, length * 2);
+
+        p += length * 2;
+
+        Require(
+            U16(data, p) == 0,
+            "Missing string terminator");
+
+        return value;
+    }
+
+    private static int Length8(
+        byte[] data, ref int p, int end)
+    {
+        Require(p < end, "UTF8 length");
+
+        int value = data[p++];
+
+        if ((value & 128) != 0)
+        {
+            Require(p < end, "UTF8 extended length");
+
+            value =
+                ((value & 127) << 8) | data[p++];
+        }
+
+        return value;
+    }
+
+    private static string[] ReadPool(
+        byte[] data, int start, int end)
+    {
+        int header = U16(data, start + 2);
+
+        Require(header >= 28, "String pool header");
+        Require(start + header <= end, "Pool bounds");
+
+        uint count = U32(data, start + 8);
+        uint flags = U32(data, start + 16);
+        uint relative = U32(data, start + 20);
+        uint stylesStart = U32(data, start + 24);
+
+        Require(count <= 262144, "Pool count");
+
+        long offsetsEnd =
+            (long)start + header + 4L * count;
+
+        long baseLong = (long)start + relative;
+
+        Require(
+            offsetsEnd <= end &&
+            baseLong >= offsetsEnd &&
+            baseLong <= end,
+            "Pool offsets");
+
+        int stringsEnd = end;
+
+        if (stylesStart != 0)
+        {
+            Require(
+                stylesStart >= relative &&
+                (long)start + stylesStart <= end,
+                "Pool style offsets");
+
+            stringsEnd =
+                checked(start + (int)stylesStart);
+        }
+
+        int stringBase = checked((int)baseLong);
+
+        var strings = new string[(int)count];
+
+        for (int i = 0; i < strings.Length; i++)
+        {
+            uint offset =
+                U32(data, start + header + 4 * i);
+
+            long position = (long)stringBase + offset;
+
+            Require(
+                position >= stringBase &&
+                position < stringsEnd,
+                "String offset");
+
+            int p = (int)position;
+
+            if ((flags & 0x100) != 0)
+            {
+                Length8(data, ref p, stringsEnd);
+
+                int length =
+                    Length8(data, ref p, stringsEnd);
+
+                Require(
+                    (long)p + length + 1 <= stringsEnd,
+                    "UTF8 string bounds");
+
+                Require(
+                    data[p + length] == 0,
+                    "UTF8 terminator");
+
+                strings[i] =
+                    new UTF8Encoding(false, true)
+                        .GetString(data, p, length);
+            }
+            else
+            {
+                strings[i] =
+                    ReadUtf16(data, ref p, stringsEnd);
+            }
+        }
+
+        return strings;
+    }
+
+    private static string Text(
+        string[] strings, uint index)
+    {
+        Require(index < strings.Length, "String index");
+
+        return strings[index];
+    }
+
+    private static string Value(
+        string[] pool, byte type, uint value)
+    {
+        return type switch
+        {
+            0x01 => $"@0x{value:x8}",
+            0x02 => $"?0x{value:x8}",
+            0x03 => Text(pool, value),
+            0x10 => unchecked((int)value).ToString(),
+            0x11 => $"0x{value:x8}",
+            0x12 => value == 0 ? "false" : "true",
+            _ => $"type=0x{type:x2}:0x{value:x8}"
+        };
+    }
+
+    private static string Safe(string value)
+    {
+        var result = new StringBuilder();
+
+        foreach (char c in value)
+        {
+            if (char.IsControl(c))
+                result.Append($"\\u{(int)c:x4}");
+            else
+                result.Append(c);
+        }
+
+        return result.ToString();
+    }
+
+    private static void Manifest(byte[] data)
+    {
+        Require(
+            data.Length >= 8 &&
+            U16(data, 0) == 3 &&
+            U32(data, 4) == data.Length,
+            "Invalid binary XML");
+
+        int p = U16(data, 2);
+
+        Require(p >= 8 && p <= data.Length, "XML header");
+
+        string[]? pool = null;
+
+        var elements = new Stack<string>();
+
+        bool rootSeen = false;
+
+        Console.WriteLine("=== BINARY MANIFEST ===");
+
+        while (p < data.Length)
+        {
+            Require(
+                data.Length - p >= 8,
+                "Truncated XML chunk");
+
+            ushort type = U16(data, p);
+            int header = U16(data, p + 2);
+            uint size = U32(data, p + 4);
+
+            Require(
+                header >= 8 &&
+                size >= header &&
+                size <= data.Length - p,
+                "Invalid XML chunk size");
+
+            int end = p + (int)size;
+
+            if (type == 1)
+            {
+                Require(pool == null, "Duplicate pool");
+
+                pool = ReadPool(data, p, end);
+            }
+            else if (type == 0x0102)
+            {
+                Require(pool != null, "Missing pool");
+
+                int ext = p + header;
+
+                Require(
+                    header >= 16 &&
+                    ext + 20 <= end,
+                    "Element header");
+
+                string name = Text(
+                    pool!, U32(data, ext + 4));
+
+                int attrStart = U16(data, ext + 8);
+                int attrSize = U16(data, ext + 10);
+                int attrCount = U16(data, ext + 12);
+
+                Require(
+                    attrStart >= 20 &&
+                    attrSize >= 20 &&
+                    (long)ext + attrStart +
+                        (long)attrCount * attrSize <= end,
+                    "Attribute bounds");
+
+                if (elements.Count == 0)
+                {
+                    Require(!rootSeen, "Multiple roots");
+                    Require(name == "manifest", "APK root");
+
+                    rootSeen = true;
+                }
+
+                Require(
+                    elements.Count < 256,
+                    "XML nesting limit");
+
+                Console.WriteLine(
+                    new string(' ', elements.Count * 2) +
+                    Safe(name));
+
+                for (int i = 0; i < attrCount; i++)
+                {
+                    int a = ext + attrStart +
+                        i * attrSize;
+
+                    uint ns = U32(data, a);
+
+                    string attr = Text(
+                        pool!, U32(data, a + 4));
+
+                    if (ns != uint.MaxValue)
+                    {
+                        string uri = Text(pool!, ns);
+
+                        attr =
+                            uri ==
+                            "http://schemas.android.com/apk/res/android"
+                            ? "android:" + attr
+                            : "{" + uri + "}" + attr;
+                    }
+
+                    Require(
+                        U16(data, a + 12) >= 8,
+                        "Attribute value");
+
+                    string value = Value(
+                        pool!, data[a + 15],
+                        U32(data, a + 16));
+
+                    Console.WriteLine(
+                        new string(
+                            ' ', elements.Count * 2 + 2) +
+                        Safe(attr) + "=" + Safe(value));
+
+                    if (name == "manifest" &&
+                        attr == "package")
+                    {
+                        Console.WriteLine(
+                            "APK_PACKAGE=" + Safe(value));
+                    }
+                }
+
+                elements.Push(name);
+            }
+            else if (type == 0x0103)
+            {
+                Require(
+                    pool != null &&
+                    header >= 16 &&
+                    p + header + 8 <= end &&
+                    elements.Count > 0,
+                    "End element");
+
+                string name = Text(
+                    pool!, U32(data, p + header + 4));
+
+                Require(
+                    elements.Pop() == name,
+                    "Unbalanced XML element");
+            }
+
+            p = end;
+        }
+
+        Require(
+            rootSeen && elements.Count == 0,
+            "Incomplete manifest");
+
+        Console.WriteLine("EV_APK_MANIFEST_READ=PASS");
+    }
+
+    internal static void Execute(
+        string command, string path)
+    {
+        Require(
+            command == "--apk-info" ||
+            command == "--apk-list" ||
+            command == "--apk-manifest" ||
+            command == "--apk-hash",
+            "Unknown APK command");
+
+        using var file = File.OpenRead(path);
+
+        Console.WriteLine("APK_BYTES=" + file.Length);
+        Console.WriteLine("APK_SHA256=" + Hash(file));
+
+        if (command == "--apk-hash")
+            return;
+
+        file.Position = 0;
+
+        using var zip = new ZipArchive(
+            file, ZipArchiveMode.Read, true);
+
+        Require(
+            zip.Entries.Count <= MaxEntries,
+            "Too many entries");
+
+        var names = new HashSet<string>(
+            StringComparer.Ordinal);
+
+        long total = 0;
+
+        foreach (var entry in zip.Entries)
+        {
+            Require(
+                names.Add(entry.FullName),
+                "Duplicate ZIP entry");
+
+            total = checked(total + entry.Length);
+
+            if (command == "--apk-list")
+            {
+                Console.WriteLine(
+                    $"ENTRY={Safe(entry.FullName)}" +
+                    $" BYTES={entry.Length}" +
+                    $" COMPRESSED={entry.CompressedLength}");
+            }
+        }
+
+        Console.WriteLine(
+            "APK_ENTRIES=" + zip.Entries.Count);
+
+        Console.WriteLine(
+            "APK_UNCOMPRESSED_BYTES=" + total);
+
+        var manifest =
+            zip.GetEntry("AndroidManifest.xml");
+
+        Require(
+            manifest != null,
+            "AndroidManifest.xml missing");
+
+        Console.WriteLine(
+            "APK_DEX=" +
+            (zip.GetEntry("classes.dex") != null
+                ? "PRESENT" : "ABSENT"));
+
+        Console.WriteLine(
+            "APK_RESOURCES=" +
+            (zip.GetEntry("resources.arsc") != null
+                ? "PRESENT" : "ABSENT"));
+
+        if (command == "--apk-info" ||
+            command == "--apk-manifest")
+        {
+            Manifest(ReadEntry(manifest!, MaxManifest));
+        }
+
+        Console.WriteLine(
+            "APK_SIGNATURE_VERIFICATION=NOT_IMPLEMENTED");
+
+        Console.WriteLine("EV_APK_READER=PASS");
+    }
+}

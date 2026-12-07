@@ -1,0 +1,434 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using System.Globalization;
+
+const string Android =
+    "http://schemas.android.com/apk/res/android";
+
+const uint None = uint.MaxValue;
+
+if (args.Length == 2 &&
+    args[0].StartsWith("--apk-", StringComparison.Ordinal))
+{
+    ApkReader.Execute(args[0], args[1]);
+    return;
+}
+
+if (args.Length != 4)
+    throw new ArgumentException(
+        "Usage: manifest attributes styles output");
+
+Dictionary<string, uint> ReadConstants(string path)
+{
+    var result = new Dictionary<string, uint>();
+
+    foreach (Match m in Regex.Matches(
+        File.ReadAllText(path),
+        @"public static final int (\w+) = (\d+);"))
+    {
+        result[m.Groups[1].Value] =
+            uint.Parse(m.Groups[2].Value);
+    }
+
+    return result;
+}
+
+var attributes = ReadConstants(args[1]);
+var styles = ReadConstants(args[2]);
+
+var root = XDocument.Load(args[0]).Root
+    ?? throw new InvalidDataException("Missing root");
+
+var names = root.DescendantsAndSelf()
+    .SelectMany(e => e.Attributes())
+    .Where(a => a.Name.NamespaceName == Android)
+    .Select(a => a.Name.LocalName)
+    .Distinct()
+    .OrderBy(n => attributes[n])
+    .ToArray();
+
+var strings = new List<string>();
+var indices = new Dictionary<string, uint>(
+    StringComparer.Ordinal);
+
+uint Intern(string value)
+{
+    if (indices.TryGetValue(value, out uint index))
+        return index;
+
+    index = (uint)strings.Count;
+    strings.Add(value);
+    indices.Add(value, index);
+
+    return index;
+}
+
+foreach (string name in names)
+    Intern(name);
+
+Intern("android");
+Intern(Android);
+
+foreach (var element in root.DescendantsAndSelf())
+{
+    if (element.Name.NamespaceName.Length != 0)
+        throw new NotSupportedException(
+            "Namespaced element");
+
+    Intern(element.Name.LocalName);
+
+    foreach (var a in element.Attributes())
+    {
+        if (a.IsNamespaceDeclaration)
+            continue;
+
+        Intern(a.Name.LocalName);
+        Intern(a.Value);
+
+        if (a.Name.NamespaceName.Length != 0 &&
+            a.Name.NamespaceName != Android)
+        {
+            throw new NotSupportedException(
+                a.Name.NamespaceName);
+        }
+    }
+
+    if (element.Nodes().OfType<XText>()
+        .Any(t => !string.IsNullOrWhiteSpace(t.Value)))
+    {
+        throw new NotSupportedException(
+            "Text nodes not supported");
+    }
+}
+
+uint Index(string value) => indices[value];
+
+byte[] Chunk(
+    ushort type,
+    ushort headerSize,
+    Action<BinaryWriter> write)
+{
+    using var memory = new MemoryStream();
+    using var writer = new BinaryWriter(memory);
+
+    writer.Write(type);
+    writer.Write(headerSize);
+    writer.Write(0u);
+
+    write(writer);
+
+    writer.Flush();
+
+    uint size = checked((uint)memory.Length);
+
+    memory.Position = 4;
+    writer.Write(size);
+    writer.Flush();
+
+    return memory.ToArray();
+}
+
+byte[] StringPool()
+{
+    using var data = new MemoryStream();
+    using var writer = new BinaryWriter(data);
+
+    var offsets = new List<uint>();
+
+    foreach (string value in strings)
+    {
+        offsets.Add((uint)data.Position);
+
+        if (value.Length > 32767)
+            throw new InvalidDataException(
+                "String too long");
+
+        writer.Write((ushort)value.Length);
+        writer.Write(Encoding.Unicode.GetBytes(value));
+        writer.Write((ushort)0);
+    }
+
+    while (data.Length % 4 != 0)
+        writer.Write((byte)0);
+
+    writer.Flush();
+
+    return Chunk(0x0001, 28, w =>
+    {
+        w.Write((uint)strings.Count);
+        w.Write(0u);
+        w.Write(0u);
+
+        w.Write(
+            checked((uint)(28 + offsets.Count * 4)));
+
+        w.Write(0u);
+
+        foreach (uint offset in offsets)
+            w.Write(offset);
+
+        w.Write(data.ToArray());
+    });
+}
+
+byte[] ResourceMap()
+{
+    return Chunk(0x0180, 8, w =>
+    {
+        foreach (string name in names)
+        {
+            uint id = attributes[name];
+
+            if ((id >> 24) != 1)
+                throw new InvalidDataException(
+                    "Invalid Android attribute");
+
+            w.Write(id);
+
+            Console.WriteLine(
+                $"{name}: 0x{id:X8}");
+        }
+    });
+}
+
+byte[] Node(
+    ushort type,
+    Action<BinaryWriter> write)
+{
+    return Chunk(type, 16, w =>
+    {
+        w.Write(1u);
+        w.Write(None);
+
+        write(w);
+    });
+}
+
+byte[] NamespaceNode(ushort type)
+{
+    return Node(type, w =>
+    {
+        w.Write(Index("android"));
+        w.Write(Index(Android));
+    });
+}
+
+(byte Type, uint Data) Value(XAttribute a)
+{
+    string name = a.Name.LocalName;
+    string value = a.Value;
+
+    if (a.Name.NamespaceName != Android)
+        return (3, Index(value));
+
+    switch (name)
+    {
+        case "versionCode":
+        case "minSdkVersion":
+        case "targetSdkVersion":
+            return (0x10,
+                uint.Parse(
+                    value,
+                    CultureInfo.InvariantCulture));
+
+        case "exported":
+        case "allowBackup":
+            return (0x12,
+                bool.Parse(value) ? None : 0u);
+
+        case "configChanges":
+        {
+            uint flags = 0;
+
+            foreach (string flag in value.Split('|'))
+            {
+                flags |= flag.Trim() switch
+                {
+                    "mcc" => 0x0001u,
+                    "mnc" => 0x0002u,
+                    "locale" => 0x0004u,
+                    "touchscreen" => 0x0008u,
+                    "keyboard" => 0x0010u,
+                    "keyboardHidden" => 0x0020u,
+                    "navigation" => 0x0040u,
+                    "orientation" => 0x0080u,
+                    "screenLayout" => 0x0100u,
+                    "uiMode" => 0x0200u,
+                    "screenSize" => 0x0400u,
+                    "smallestScreenSize" => 0x0800u,
+                    "density" => 0x1000u,
+                    "layoutDirection" => 0x2000u,
+                    "colorMode" => 0x4000u,
+                    "fontScale" => 0x40000000u,
+                    _ => throw new NotSupportedException(flag)
+                };
+            }
+
+            return (0x11, flags);
+        }
+
+        case "windowSoftInputMode":
+        {
+            uint flags = 0;
+            bool stateSeen = false;
+            bool adjustSeen = false;
+
+            foreach (string part in value.Split('|'))
+            {
+                string flag = part.Trim();
+
+                uint mode = flag switch
+                {
+                    "stateUnspecified" => 0u,
+                    "stateUnchanged" => 1u,
+                    "stateHidden" => 2u,
+                    "stateAlwaysHidden" => 3u,
+                    "stateVisible" => 4u,
+                    "stateAlwaysVisible" => 5u,
+                    "adjustUnspecified" => 0u,
+                    "adjustResize" => 0x10u,
+                    "adjustPan" => 0x20u,
+                    "adjustNothing" => 0x30u,
+                    _ => throw new NotSupportedException(flag)
+                };
+
+                if (flag.StartsWith("state",
+                    StringComparison.Ordinal))
+                {
+                    if (stateSeen)
+                        throw new InvalidDataException(
+                            "Conflicting input states");
+
+                    stateSeen = true;
+                }
+                else
+                {
+                    if (adjustSeen)
+                        throw new InvalidDataException(
+                            "Conflicting input adjustments");
+
+                    adjustSeen = true;
+                }
+
+                flags |= mode;
+            }
+
+            return (0x11, flags);
+        }
+
+        case "foregroundServiceType":
+        {
+            uint flags = 0;
+
+            foreach (string part in value.Split('|'))
+            {
+                flags |= part.Trim() switch
+                {
+                    "mediaProjection" => 0x20u,
+                    "camera" => 0x40u,
+                    _ => throw new NotSupportedException(part)
+                };
+            }
+
+            return (0x11, flags);
+        }
+
+        case "theme":
+            if (!value.StartsWith("@android:style/"))
+                throw new NotSupportedException(value);
+
+            string style = value[
+                "@android:style/".Length..]
+                .Replace('.', '_');
+
+            return (1, styles[style]);
+
+        case "name":
+        case "label":
+        case "versionName":
+            return (3, Index(value));
+
+        default:
+            throw new NotSupportedException(name);
+    }
+}
+
+void WriteElement(BinaryWriter output, XElement e)
+{
+    var attrs = e.Attributes()
+        .Where(a => !a.IsNamespaceDeclaration)
+        .OrderBy(a =>
+            a.Name.NamespaceName == Android
+                ? attributes[a.Name.LocalName]
+                : 0u)
+        .ToArray();
+
+    output.Write(Node(0x0102, w =>
+    {
+        w.Write(None);
+        w.Write(Index(e.Name.LocalName));
+
+        w.Write((ushort)20);
+        w.Write((ushort)20);
+        w.Write(checked((ushort)attrs.Length));
+
+        w.Write((ushort)0);
+        w.Write((ushort)0);
+        w.Write((ushort)0);
+
+        foreach (var a in attrs)
+        {
+            w.Write(
+                a.Name.NamespaceName == Android
+                    ? Index(Android)
+                    : None);
+
+            w.Write(Index(a.Name.LocalName));
+
+            var value = Value(a);
+
+            w.Write(
+                value.Type == 3
+                    ? Index(a.Value)
+                    : None);
+
+            w.Write((ushort)8);
+            w.Write((byte)0);
+            w.Write(value.Type);
+            w.Write(value.Data);
+        }
+    }));
+
+    foreach (var child in e.Elements())
+        WriteElement(output, child);
+
+    output.Write(Node(0x0103, w =>
+    {
+        w.Write(None);
+        w.Write(Index(e.Name.LocalName));
+    }));
+}
+
+byte[] axml = Chunk(0x0003, 8, w =>
+{
+    w.Write(StringPool());
+    w.Write(ResourceMap());
+
+    w.Write(NamespaceNode(0x0100));
+
+    WriteElement(w, root);
+
+    w.Write(NamespaceNode(0x0101));
+});
+
+File.WriteAllBytes(args[3], axml);
+
+Console.WriteLine(
+    "Strings: " + strings.Count);
+
+Console.WriteLine(
+    "AXML bytes: " + axml.Length);
+
+Console.WriteLine(
+    "=== AXML COMPILATION COMPLETE ===");
