@@ -29,6 +29,16 @@ public final class MainActivity extends Activity {
 
     private boolean busy;
 
+    private LinearLayout controls;
+    private LinearLayout actionButtons;
+
+    private boolean atlEnabled = true;
+    private boolean imeVisible;
+    private int atlWidth = 48;
+
+    private int appliedLayout = -1;
+    private int appliedWidth = -1;
+
     private static final String[] DISPLAY_MODES = {
         "normal", "status", "navigation", "full"
     };
@@ -42,6 +52,18 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
 
+        if (Build.VERSION.SDK_INT >= 30)
+            getWindow().setDecorFitsSystemWindows(false);
+
+        atlEnabled = getPreferences(MODE_PRIVATE)
+            .getBoolean("atl_enabled", true);
+
+        atlWidth = getPreferences(MODE_PRIVATE)
+            .getInt("atl_width", 48);
+
+        if (atlWidth < 30 || atlWidth > 70)
+            atlWidth = 48;
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(16, 18, 20));
@@ -50,11 +72,38 @@ public final class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            view.setPadding(
-                pad + insets.getSystemWindowInsetLeft(),
-                pad + insets.getSystemWindowInsetTop(),
-                pad + insets.getSystemWindowInsetRight(),
-                pad + insets.getSystemWindowInsetBottom());
+
+            if (Build.VERSION.SDK_INT >= 30) {
+
+                android.graphics.Insets safe =
+                    insets.getInsets(
+                        WindowInsets.Type.systemBars() |
+                        WindowInsets.Type.displayCutout() |
+                        WindowInsets.Type.ime());
+
+                view.setPadding(
+                    pad + safe.left,
+                    pad + safe.top,
+                    pad + safe.right,
+                    pad + safe.bottom);
+
+                imeVisible =
+                    insets.isVisible(WindowInsets.Type.ime());
+
+            } else {
+
+                view.setPadding(
+                    pad + insets.getSystemWindowInsetLeft(),
+                    pad + insets.getSystemWindowInsetTop(),
+                    pad + insets.getSystemWindowInsetRight(),
+                    pad + insets.getSystemWindowInsetBottom());
+
+                imeVisible =
+                    insets.getSystemWindowInsetBottom() -
+                    insets.getStableInsetBottom() > dp(80);
+            }
+
+            applyAtl();
 
             return insets;
         });
@@ -67,7 +116,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 006C2");
+        subtitle.setText("Micro System | Android Host 006D4-R1");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -98,10 +147,19 @@ public final class MainActivity extends Activity {
             InputType.TYPE_CLASS_TEXT |
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
 
-        root.addView(input,
+        input.setImeOptions(
+            android.view.inputmethod.EditorInfo.IME_ACTION_GO |
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+
+        controls = new LinearLayout(this);
+
+        controls.addView(input,
             new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout buttons = new LinearLayout(this);
+        actionButtons = new LinearLayout(this);
+        actionButtons.setOrientation(LinearLayout.HORIZONTAL);
+
+        LinearLayout buttons = actionButtons;
 
         addButton(buttons, "RUN", this::executeInput);
 
@@ -129,7 +187,11 @@ public final class MainActivity extends Activity {
             output.setText("");
         });
 
-        root.addView(buttons);
+        controls.addView(actionButtons,
+            new LinearLayout.LayoutParams(-1, -2));
+
+        root.addView(controls,
+            new LinearLayout.LayoutParams(-1, -2));
 
         input.setOnEditorActionListener((v, id, event) -> {
             executeInput();
@@ -137,6 +199,12 @@ public final class MainActivity extends Activity {
         });
 
         setContentView(root);
+        applyAtl();
+
+        root.post(() -> {
+            root.requestApplyInsets();
+            applyAtl();
+        });
 
         displayMode = getPreferences(MODE_PRIVATE)
             .getInt("display_mode", 0);
@@ -149,8 +217,8 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006D1-D2");
-        append("HOST_VERSION=0.2.28-host.6");
+        append("HOST_BUILD=006D4-R1");
+        append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
@@ -530,6 +598,7 @@ public final class MainActivity extends Activity {
                 append("  clear exit man");
                 append("DISPLAY:");
                 append("  eim normal status navigation full");
+                append("  atl on off reset width");
                 append("VISION:");
                 append("  ev start status stop");
                 append("  ev camera list permit");
@@ -647,6 +716,25 @@ public final class MainActivity extends Activity {
                     "Request sensor shutdown and close the EVIX task.",
                     "None. Does not forcibly kill the Android process.",
                     "ev stop; ev camera stop; exit");
+                return;
+
+            case "atl":
+            case "atl on":
+            case "atl off":
+            case "atl width":
+            case "atl reset":
+
+                manualPage(
+                    "ATL(1)",
+                    "atl [on|off|reset|width PERCENT]",
+                    "Adaptive terminal layout. Automatically hides " +
+                    "buttons when the software keyboard is visible.",
+                    "Default width=48 percent. Range=30..70. " +
+                    "Settings persist between launches.",
+                    "atl on\n" +
+                    "    atl width 48\n" +
+                    "    atl off\n" +
+                    "    atl reset");
                 return;
 
             case "eim":
@@ -774,6 +862,150 @@ public final class MainActivity extends Activity {
                 append("MAN_PAGE_NOT_FOUND=" + topic);
                 append("Use man or man index.");
         }
+    }
+
+    private boolean landscape() {
+        return getResources().getConfiguration().orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    private void applyAtl() {
+
+        if (controls == null || actionButtons == null)
+            return;
+
+        boolean hidden = atlEnabled && imeVisible;
+        boolean horizontal =
+            atlEnabled && landscape() && !hidden;
+
+        int mode = (horizontal ? 1 : 0) |
+                   (hidden ? 2 : 0);
+
+        if (appliedLayout == mode &&
+            appliedWidth == atlWidth)
+            return;
+
+        appliedLayout = mode;
+        appliedWidth = atlWidth;
+
+        controls.setOrientation(
+            horizontal ?
+                LinearLayout.HORIZONTAL :
+                LinearLayout.VERTICAL);
+
+        actionButtons.setVisibility(
+            hidden ? View.GONE : View.VISIBLE);
+
+        if (horizontal) {
+
+            controls.setGravity(Gravity.CENTER_VERTICAL);
+            controls.setWeightSum(100);
+
+            input.setLayoutParams(
+                new LinearLayout.LayoutParams(
+                    0, -2, atlWidth));
+
+            actionButtons.setLayoutParams(
+                new LinearLayout.LayoutParams(
+                    0, -2, 100 - atlWidth));
+
+        } else {
+
+            controls.setWeightSum(0);
+
+            input.setLayoutParams(
+                new LinearLayout.LayoutParams(-1, -2));
+
+            actionButtons.setLayoutParams(
+                new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        controls.requestLayout();
+    }
+
+    private void atlStatus() {
+
+        append("ATL=" +
+            (atlEnabled ? "ON" : "OFF"));
+
+        append("ATL_WIDTH=" + atlWidth);
+
+        append("ATL_IME_VISIBLE=" + imeVisible);
+
+        append("ATL_ORIENTATION=" +
+            (landscape() ? "LANDSCAPE" : "PORTRAIT"));
+
+        append("ATL_BUTTONS=" +
+            (actionButtons.getVisibility() == View.VISIBLE ?
+                "VISIBLE" : "HIDDEN"));
+
+        append("ATL_INPUT_WIDTH_PX=" + input.getWidth());
+        append("ATL_CONTROLS_WIDTH_PX=" + controls.getWidth());
+    }
+
+    private void atlCommand(String command) {
+
+        if (command.equals("atl")) {
+            atlStatus();
+            return;
+        }
+
+        if (command.equals("atl on")) {
+            atlEnabled = true;
+
+        } else if (command.equals("atl off")) {
+            atlEnabled = false;
+
+        } else if (command.equals("atl reset")) {
+            atlEnabled = true;
+            atlWidth = 48;
+
+        } else if (command.startsWith("atl width ")) {
+
+            try {
+                int width = Integer.parseInt(
+                    command.substring(10).trim());
+
+                if (width < 30 || width > 70) {
+                    append("ATL_WIDTH_RANGE=30..70");
+                    return;
+                }
+
+                atlWidth = width;
+
+            } catch (NumberFormatException ex) {
+                append("ATL_INVALID_WIDTH");
+                return;
+            }
+
+        } else {
+
+            append("Usage: atl [on|off|reset|width PERCENT]");
+            return;
+        }
+
+        getPreferences(MODE_PRIVATE)
+            .edit()
+            .putBoolean("atl_enabled", atlEnabled)
+            .putInt("atl_width", atlWidth)
+            .apply();
+
+        applyAtl();
+
+        controls.post(this::atlStatus);
+    }
+
+    @Override
+    public void onConfigurationChanged(
+        android.content.res.Configuration config) {
+
+        super.onConfigurationChanged(config);
+
+        appliedLayout = -1;
+
+        applyAtl();
+
+        getWindow().getDecorView().requestApplyInsets();
     }
 
     private int dp(int value) {
@@ -933,6 +1165,13 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("atl") ||
+            command.startsWith("atl ")) {
+
+            atlCommand(command);
+            return;
+        }
+
         switch (command) {
             case "help":
                 append("help version host verify storage");
@@ -943,11 +1182,13 @@ public final class MainActivity extends Activity {
                 append("ev camera start ID [W H FPS]");
                 append("ev camera status|stop");
                 append("eim normal|status|navigation|full");
+                append("atl on|off|reset|width PERCENT");
                 break;
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_VERSION=006A");
+                append("HOST_BUILD=006D4-R1");
+                append("HOST_VERSION=0.2.28-host.7");
                 break;
 
             case "host":
