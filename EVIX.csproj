@@ -18,6 +18,6 @@
           AfterTargets="Build"
           Inputs="$(MSBuildProjectDirectory)/pty-launch.c"
           Outputs="$(TargetDir)evix-pty">
-    <Exec Command="clang -Os -Wall -Wextra -Werror -s &quot;$(MSBuildProjectDirectory)/pty-launch.c&quot; -o &quot;$(TargetDir)evix-pty&quot;" />
+    <Exec Command="bash &quot;$(MSBuildProjectDirectory)/android/gnu-build.sh&quot; &quot;$(MSBuildProjectDirectory)/pty-launch.c&quot; &quot;$(TargetDir)evix-pty&quot;" />
   </Target>
 </Project>
