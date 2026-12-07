@@ -24,7 +24,7 @@ final class RuntimeProcess {
     private static final AtomicBoolean busy =
         new AtomicBoolean(false);
 
-    private static final int MANAGED_COUNT = 25;
+    private static final int MANAGED_COUNT = 39;
     private static final int OUTPUT_LIMIT = 65536;
 
     private RuntimeProcess() {}
@@ -213,6 +213,76 @@ final class RuntimeProcess {
         }
 
         return false;
+    }
+
+
+    static Process startPersistent(Context context)
+        throws Exception {
+
+        File nativeDir = new File(
+            context.getApplicationInfo()
+                .nativeLibraryDir);
+
+        File executable = new File(
+            nativeDir, "libevix_clr.so");
+
+        if (!executable.canExecute())
+            throw new Exception(
+                "Native host is not executable");
+
+        File runtime = prepare(context, nativeDir);
+
+        File assembly = new File(
+            context.getFilesDir(),
+            "evcore/EVIX.dll");
+
+        File home = new File(
+            context.getFilesDir(), "home");
+
+        File temporary = new File(
+            context.getCacheDir(), "evruntime");
+
+        File packages = new File(
+            home, ".evix/packages");
+
+        directory(home);
+        directory(temporary);
+        directory(packages);
+
+        ProcessBuilder builder =
+            new ProcessBuilder(
+                executable.getAbsolutePath(),
+                runtime.getAbsolutePath(),
+                assembly.getAbsolutePath());
+
+        builder.directory(home);
+        builder.redirectErrorStream(true);
+
+        Map<String,String> environment =
+            builder.environment();
+
+        environment.clear();
+
+        environment.put("PATH", "/system/bin");
+
+        environment.put("HOME",
+            home.getAbsolutePath());
+
+        environment.put("TMPDIR",
+            temporary.getAbsolutePath());
+
+        environment.put("EVIX_PACKAGE_ROOT",
+            packages.getAbsolutePath());
+
+        environment.put("LD_LIBRARY_PATH",
+            runtime.getAbsolutePath() + ":" +
+            nativeDir.getAbsolutePath());
+
+        environment.put(
+            "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT",
+            "1");
+
+        return builder.start();
     }
 
     static String execute(

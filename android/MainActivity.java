@@ -123,7 +123,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007C5-R1");
+        subtitle.setText("Micro System | Android Host 007D1");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -224,11 +224,11 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007C5-R1");
+        append("HOST_BUILD=007D1");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
-        append("RUNTIME=CORE_ONESHOT_AVAILABLE");
+        append("RUNTIME=CORE_SESSION_AVAILABLE");
         append("EV_APT=EMBEDDED");
         append("EV_APT_RUNTIME=PROCESS_AVAILABLE");
         append("Type help for available commands.");
@@ -1335,11 +1335,17 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (routePersistentCore(command))
+            return;
+
         if (command.equals("core")) {
 
             append("CORE_RUNTIME=AVAILABLE");
             append("CORE_SESSION_MODE=ONE_SHOT");
             append("Usage: core COMMAND");
+            append("core start - persistent session");
+            append("core stop - force session termination");
+            append("core status - session state");
             append("Example: core echo Hello");
             append("PTY=NOT_CONNECTED");
             return;
@@ -1425,7 +1431,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007C5-R1");
+                append("HOST_BUILD=007D1");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1434,7 +1440,7 @@ public final class MainActivity extends Activity {
                     Build.VERSION.SDK_INT);
                 append("ABI=" + Build.SUPPORTED_ABIS[0]);
                 append("PACKAGE=" + getPackageName());
-                append("RUNTIME=CORE_ONESHOT_AVAILABLE");
+                append("RUNTIME=CORE_SESSION_AVAILABLE");
                 break;
 
             case "verify":
@@ -1708,4 +1714,398 @@ public final class MainActivity extends Activity {
             }
         }
     }
+
+    private CoreSession persistentCore;
+
+    private boolean routePersistentCore(String command) {
+
+        CoreSession session = persistentCore;
+
+        if (session != null) {
+
+            if (command.equals("core stop")) {
+
+                session.stop();
+                append("CORE_SESSION=STOP_REQUESTED");
+                return true;
+            }
+
+            if (command.equals("core status")) {
+
+                append("CORE_SESSION=" +
+                    (session.ready ?
+                        "ACTIVE" : "STARTING"));
+
+                return true;
+            }
+
+            if (command.equals("core start")) {
+                append("CORE_SESSION_ALREADY_EXISTS");
+                return true;
+            }
+
+            if (!session.submit(command))
+                append("CORE_INPUT_NOT_ACCEPTED");
+
+            return true;
+        }
+
+        if (command.equals("core stop") ||
+            command.equals("core status")) {
+
+            append("CORE_SESSION=INACTIVE");
+            return true;
+        }
+
+        if (!command.equals("core start"))
+            return false;
+
+        if (!RuntimeProcess.acquire()) {
+            append("CORE_RUNTIME_BUSY");
+            return true;
+        }
+
+        session = new CoreSession(this);
+
+        persistentCore = session;
+
+        append("CORE_SESSION=STARTING");
+
+        try {
+            new Thread(
+                session,
+                "EVIX-persistent-core").start();
+        }
+        catch (RuntimeException ex) {
+
+            persistentCore = null;
+            RuntimeProcess.release();
+
+            append("CORE_SESSION_ERROR=" + ex);
+        }
+
+        return true;
+    }
+
+    private static final class CoreSession
+        implements Runnable {
+
+        private final MainActivity activity;
+
+        private final
+            java.util.concurrent.ArrayBlockingQueue<String>
+                input =
+                    new java.util.concurrent
+                        .ArrayBlockingQueue<String>(64);
+
+        private final
+            java.util.concurrent.Semaphore
+                outputSlots =
+                    new java.util.concurrent
+                        .Semaphore(8);
+
+        private volatile Process process;
+        private volatile Thread writer;
+
+        private volatile boolean stopping;
+        volatile boolean ready;
+
+        CoreSession(MainActivity activity) {
+            this.activity = activity;
+        }
+
+        boolean submit(String command) {
+
+            if (!ready || stopping ||
+                command.length() > 8192)
+                return false;
+
+            return input.offer(command);
+        }
+
+        void stop() {
+
+            stopping = true;
+            ready = false;
+            input.clear();
+
+            Thread thread = writer;
+
+            if (thread != null)
+                thread.interrupt();
+
+            Process current = process;
+
+            if (current != null &&
+                current.isAlive()) {
+
+                current.destroyForcibly();
+            }
+        }
+
+        private void publish(String message)
+            throws InterruptedException {
+
+            if (activity.isDestroyed())
+                return;
+
+            outputSlots.acquire();
+
+            activity.runOnUiThread(
+                new CoreSessionOutput(this, message));
+        }
+
+        @Override
+        public void run() {
+
+            int code = -1;
+            String failure = null;
+
+            try {
+
+                process =
+                    RuntimeProcess.startPersistent(
+                        activity.getApplicationContext());
+
+                if (stopping) {
+                    process.destroyForcibly();
+                }
+                else {
+
+                    writer = new Thread(
+                        new CoreSessionWriter(this),
+                        "EVIX-core-input");
+
+                    writer.start();
+
+                    ready = true;
+
+                    publish("CORE_SESSION=ACTIVE");
+                    publish("CORE_SESSION_MODE=PERSISTENT");
+                    publish("PTY=NOT_CONNECTED");
+                }
+
+                try (
+                    java.io.Reader reader =
+                        new java.io.InputStreamReader(
+                            process.getInputStream(),
+                            java.nio.charset.StandardCharsets.UTF_8)
+                ) {
+
+                    char[] buffer = new char[1024];
+
+                    StringBuilder line =
+                        new StringBuilder();
+
+                    int count;
+
+                    while ((count =
+                        reader.read(buffer)) != -1) {
+
+                        for (int i = 0; i < count; i++) {
+
+                            char ch = buffer[i];
+
+                            if (ch == '\n') {
+
+                                publish(line.toString());
+                                line.setLength(0);
+
+                            } else if (ch != '\r') {
+
+                                line.append(ch);
+
+                                if (line.length() >= 4096) {
+
+                                    publish(line.toString());
+                                    line.setLength(0);
+                                }
+                            }
+                        }
+                    }
+
+                    if (line.length() != 0)
+                        publish(line.toString());
+                }
+
+                code = process.waitFor();
+
+            }
+            catch (Throwable ex) {
+
+                failure = ex.toString();
+
+            }
+            finally {
+
+                ready = false;
+                stopping = true;
+
+                Thread thread = writer;
+
+                if (thread != null)
+                    thread.interrupt();
+
+                Process current = process;
+
+                if (current != null &&
+                    current.isAlive()) {
+
+                    current.destroyForcibly();
+                }
+
+                if (current != null) {
+                    try {
+                        current.getOutputStream().close();
+                    }
+                    catch (java.io.IOException ignored) {
+                    }
+                }
+
+                RuntimeProcess.release();
+
+                activity.runOnUiThread(
+                    new CoreSessionFinished(
+                        this, code, failure));
+            }
+        }
+    }
+
+    private static final class CoreSessionWriter
+        implements Runnable {
+
+        private final CoreSession session;
+
+        CoreSessionWriter(CoreSession session) {
+            this.session = session;
+        }
+
+        @Override
+        public void run() {
+
+            try (
+                java.io.BufferedWriter output =
+                    new java.io.BufferedWriter(
+                        new java.io.OutputStreamWriter(
+                            session.process.getOutputStream(),
+                            java.nio.charset.StandardCharsets.UTF_8))
+            ) {
+
+                while (!session.stopping) {
+
+                    String command =
+                        session.input.take();
+
+                    output.write(command);
+                    output.newLine();
+                    output.flush();
+                }
+            }
+            catch (InterruptedException ignored) {
+            }
+            catch (java.io.IOException ex) {
+
+                if (!session.stopping &&
+                    session.process.isAlive()) {
+
+                    session.activity.runOnUiThread(
+                        new ManagedRuntimeReport(
+                            session.activity,
+                            "CORE_INPUT_ERROR=" + ex));
+
+                    session.stop();
+                }
+            }
+        }
+    }
+
+    private static final class CoreSessionOutput
+        implements Runnable {
+
+        private final CoreSession session;
+        private final String message;
+
+        CoreSessionOutput(
+            CoreSession session,
+            String message
+        ) {
+            this.session = session;
+            this.message = message;
+        }
+
+        @Override
+        public void run() {
+
+            try {
+
+                MainActivity activity =
+                    session.activity;
+
+                if (!activity.isDestroyed() &&
+                    !activity.isFinishing() &&
+                    activity.persistentCore == session) {
+
+                    activity.append(message);
+                }
+            }
+            finally {
+                session.outputSlots.release();
+            }
+        }
+    }
+
+    private static final class CoreSessionFinished
+        implements Runnable {
+
+        private final CoreSession session;
+        private final int code;
+        private final String failure;
+
+        CoreSessionFinished(
+            CoreSession session,
+            int code,
+            String failure
+        ) {
+            this.session = session;
+            this.code = code;
+            this.failure = failure;
+        }
+
+        @Override
+        public void run() {
+
+            MainActivity activity =
+                session.activity;
+
+            if (activity.persistentCore != session)
+                return;
+
+            activity.persistentCore = null;
+
+            if (activity.isDestroyed() ||
+                activity.isFinishing())
+                return;
+
+            if (failure != null)
+                activity.append(
+                    "CORE_SESSION_ERROR=" + failure);
+
+            activity.append(
+                "CORE_SESSION_EXIT=" + code);
+
+            activity.append("CORE_SESSION=CLOSED");
+            activity.append("HOST=READY");
+        }
+    }
+
+
+    @Override
+    protected void onDestroy() {
+
+        if (persistentCore != null)
+            persistentCore.stop();
+
+        super.onDestroy();
+    }
+
 }
