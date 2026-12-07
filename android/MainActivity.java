@@ -123,7 +123,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 006D3-APT");
+        subtitle.setText("Micro System | Android Host 007B1-R4");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -224,13 +224,13 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=006D3-APT");
+        append("HOST_BUILD=007B1-R4");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=NOT_CONNECTED");
         append("EV_APT=EMBEDDED");
-        append("EV_APT_RUNTIME=NOT_CONNECTED");
+        append("EV_APT_RUNTIME=PROCESS_AVAILABLE");
         append("Type help for available commands.");
 
         runTask(this::verifyCore);
@@ -1318,8 +1318,8 @@ public final class MainActivity extends Activity {
             command.equals("apk status")) {
 
             append("EV_APT=EMBEDDED");
-            append("EV_APT_RUNTIME=NOT_CONNECTED");
-            append("EV_APT_MANAGED_EXECUTION=PENDING");
+            append("EV_APT_RUNTIME=PROCESS_AVAILABLE");
+            append("EV_APT_MANAGED_EXECUTION=RUN_APK_INFO");
 
             try {
                 for (String file :
@@ -1332,6 +1332,35 @@ public final class MainActivity extends Activity {
             }
 
             append("Use man apk.");
+            return;
+        }
+
+        if (command.equals("apk info") ||
+            command.equals("apk list") ||
+            command.equals("apk hash") ||
+            command.equals("apk manifest") ||
+            command.equals("apk resources")) {
+
+            if (!RuntimeProcess.acquire()) {
+                append("EV_APT_RUNTIME_BUSY");
+                return;
+            }
+
+            append("EV_APT_RUNTIME_STARTING");
+
+            Thread worker = new Thread(
+                new ManagedRuntimeTask(
+                    this, command.substring(4)),
+                "EVIX-managed-runtime");
+
+            try {
+                worker.start();
+            }
+            catch (RuntimeException ex) {
+                RuntimeProcess.release();
+                append("EV_APT_RUNTIME_ERROR=" + ex);
+            }
+
             return;
         }
 
@@ -1360,7 +1389,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=006D3-APT");
+                append("HOST_BUILD=007B1-R4");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1572,6 +1601,71 @@ public final class MainActivity extends Activity {
                 "EXIT_STATUS=" + child.waitFor();
         } finally {
             child.destroy();
+        }
+    }
+
+    static final class ManagedRuntimeTask
+        implements Runnable {
+
+        private final MainActivity activity;
+        private final String operation;
+
+        ManagedRuntimeTask(
+            MainActivity activity,
+            String operation
+        ) {
+            this.activity = activity;
+            this.operation = operation;
+        }
+
+        @Override
+        public void run() {
+
+            String result;
+
+            try {
+                result = RuntimeProcess.execute(
+                    activity, operation);
+            }
+            catch (Throwable ex) {
+
+                result =
+                    "EV_APT_RUNTIME_ERROR=" +
+                    ex.toString() +
+                    "\nEV_APT_MANAGED_EXECUTION=FAIL";
+            }
+            finally {
+                RuntimeProcess.release();
+            }
+
+            activity.runOnUiThread(
+                new ManagedRuntimeReport(
+                    activity, result));
+        }
+    }
+
+    static final class ManagedRuntimeReport
+        implements Runnable {
+
+        private final MainActivity activity;
+        private final String result;
+
+        ManagedRuntimeReport(
+            MainActivity activity,
+            String result
+        ) {
+            this.activity = activity;
+            this.result = result;
+        }
+
+        @Override
+        public void run() {
+
+            if (!activity.isFinishing() &&
+                !activity.isDestroyed()) {
+
+                activity.append(result);
+            }
         }
     }
 }

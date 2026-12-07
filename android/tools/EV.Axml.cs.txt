@@ -245,6 +245,7 @@ byte[] NamespaceNode(ushort type)
                     CultureInfo.InvariantCulture));
 
         case "exported":
+        case "extractNativeLibs":
         case "allowBackup":
             return (0x12,
                 bool.Parse(value) ? None : 0u);

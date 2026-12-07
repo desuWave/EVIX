@@ -26,7 +26,8 @@ javac -encoding UTF-8 \
     -d "$work/classes" \
     android/MainActivity.java \
     android/VisionService.java \
-    android/CameraService.java
+    android/CameraService.java \
+    android/RuntimeProcess.java
 
 echo "JAVA_HOST_COMPILE=PASS"
 
@@ -137,6 +138,11 @@ echo "AAPT2_FREE_PACKAGING=PASS"
 )
 
 echo "=== ALIGN APK ==="
+
+echo "=== EMBED EVIX PORTABLE RUNTIME ==="
+
+bash android/runtime-pack.sh \
+    "$work" "$work/base.apk"
 
 zipalign -f 4 "$work/base.apk" "$work/aligned.apk"
 
