@@ -163,6 +163,22 @@ final class RuntimeProcess {
             "EVIX.dll",
             new File(core, "EVIX.dll"));
 
+        File pty = new File(
+            nativeDir, "libevix_pty.so");
+
+        if (!pty.canExecute())
+            throw new Exception(
+                "GNU PTY is not executable: " + pty);
+
+        link(nativeDir,
+            "libevix_pty.so",
+            core,
+            "evix-pty");
+
+        if (!new File(core, "evix-pty").canExecute())
+            throw new Exception(
+                "GNU PTY link is not executable");
+
         return runtime;
     }
 
@@ -322,6 +338,11 @@ final class RuntimeProcess {
         directory(temporary);
         directory(home);
 
+        File packages = new File(
+            home, ".evix/packages");
+
+        directory(packages);
+
         File report = new File(
             temporary, "execution.log");
 
@@ -388,6 +409,9 @@ final class RuntimeProcess {
 
         environment.put("TMPDIR",
             temporary.getAbsolutePath());
+
+        environment.put("EVIX_PACKAGE_ROOT",
+            packages.getAbsolutePath());
 
         environment.put("LD_LIBRARY_PATH",
             runtime.getAbsolutePath() + ":" +

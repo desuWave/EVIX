@@ -123,7 +123,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007D1");
+        subtitle.setText("Micro System | Android Host 007E2");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -224,7 +224,7 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007D1");
+        append("HOST_BUILD=007E2");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
@@ -1293,6 +1293,13 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("exit") &&
+            persistentCore != null) {
+
+            routePersistentCore(command);
+            return;
+        }
+
         if (command.equals("exit")) {
             exitEvix();
             return;
@@ -1347,7 +1354,7 @@ public final class MainActivity extends Activity {
             append("core stop - force session termination");
             append("core status - session state");
             append("Example: core echo Hello");
-            append("PTY=NOT_CONNECTED");
+            append("PTY=LAUNCHER_AVAILABLE");
             return;
         }
 
@@ -1431,7 +1438,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007D1");
+                append("HOST_BUILD=007E2");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1882,7 +1889,7 @@ public final class MainActivity extends Activity {
 
                     publish("CORE_SESSION=ACTIVE");
                     publish("CORE_SESSION_MODE=PERSISTENT");
-                    publish("PTY=NOT_CONNECTED");
+                    publish("PTY=LAUNCHER_AVAILABLE");
                 }
 
                 try (

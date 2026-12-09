@@ -115,7 +115,13 @@ bash android/gnu-build.sh \
     android/evix-clr.c \
     "$native/libevix_clr.so"
 
-test "$(find "$native" -name '*.so' | wc -l)" -eq 8
+bash android/gnu-build.sh \
+    pty-launch.c \
+    "$native/libevix_pty.so"
+
+test "$(find "$native" -name '*.so' | wc -l)" -eq 9
+
+echo "GNU_PTY_PACKAGING=PASS"
 
 (
     cd "$destination"
