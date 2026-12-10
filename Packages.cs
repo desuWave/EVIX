@@ -1492,6 +1492,37 @@ internal static class Packages
                 "Runtime configuration is missing.",
                 configurationPath);
 
+        string? directHost =
+            Environment.GetEnvironmentVariable(
+                "EVIX_DIRECT_HOST");
+
+        string? directRuntime =
+            Environment.GetEnvironmentVariable(
+                "EVIX_DIRECT_RUNTIME");
+
+        if (directHost is not null ||
+            directRuntime is not null)
+        {
+            if (string.IsNullOrWhiteSpace(directHost) ||
+                string.IsNullOrWhiteSpace(directRuntime) ||
+                !Path.IsPathFullyQualified(directHost) ||
+                !Path.IsPathFullyQualified(directRuntime) ||
+                Path.GetFileName(directHost) !=
+                    "libevix_clr.so" ||
+                !File.Exists(directHost) ||
+                !File.Exists(Path.Combine(
+                    directRuntime, "libcoreclr.so")) ||
+                !File.Exists(Path.Combine(
+                    directRuntime,
+                    "System.Private.CoreLib.dll")))
+            {
+                throw new InvalidOperationException(
+                    "Invalid EVIX Direct Host configuration.");
+            }
+
+            return directHost;
+        }
+
         string? host = Environment.ProcessPath;
 
         if (string.IsNullOrEmpty(host) ||
@@ -1503,10 +1534,29 @@ internal static class Packages
         {
             throw new InvalidOperationException(
                 "Current EVIX process does not provide " +
-                "a reusable dotnet host.");
+                "a reusable managed host.");
         }
 
         return host;
+    }
+
+    private static string ManagedHostArgument(
+        string interpreter)
+    {
+        if (Path.GetFileName(interpreter) == "dotnet")
+            return "exec";
+
+        if (Path.GetFileName(interpreter) ==
+            "libevix_clr.so")
+        {
+            return Environment.GetEnvironmentVariable(
+                "EVIX_DIRECT_RUNTIME")
+                ?? throw new InvalidOperationException(
+                    "Direct Runtime unavailable.");
+        }
+
+        throw new InvalidOperationException(
+            "Unsupported managed host.");
     }
 
     private static string ReadEntryPoint(
@@ -1617,7 +1667,8 @@ internal static class Packages
             };
 
         if (managed)
-            start.ArgumentList.Add("exec");
+            start.ArgumentList.Add(
+                ManagedHostArgument(interpreter));
 
         start.ArgumentList.Add(
             component.File);
@@ -1905,7 +1956,8 @@ internal static class Packages
         };
 
         if (managed)
-            command.Add("exec");
+            command.Add(
+                ManagedHostArgument(interpreter));
 
         command.Add(component.File);
 

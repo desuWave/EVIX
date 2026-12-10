@@ -29,6 +29,8 @@ public final class MainActivity extends Activity {
 
     private boolean busy;
 
+    private ClipboardBridge clipboardBridge;
+
     private LinearLayout controls;
     private LinearLayout actionButtons;
 
@@ -52,6 +54,33 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+
+        try {
+
+            clipboardBridge =
+                new ClipboardBridge(this);
+
+            RuntimeProcess.setClipboardEndpoint(
+                clipboardBridge.endpoint());
+
+            new Thread(
+                clipboardBridge,
+                "EVIX-clipboard").start();
+
+        }
+        catch (Exception ex) {
+
+            RuntimeProcess.setClipboardEndpoint(null);
+
+            if (clipboardBridge != null)
+                clipboardBridge.close();
+
+            clipboardBridge = null;
+
+            android.util.Log.w(
+                "EVIX-ECP",
+                "Clipboard initialization failed", ex);
+        }
 
         if (Build.VERSION.SDK_INT >= 30)
             getWindow().setDecorFitsSystemWindows(false);
@@ -123,7 +152,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007E2");
+        subtitle.setText("Micro System | Android Host 007F3");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -224,7 +253,7 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007E2");
+        append("HOST_BUILD=007F3");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
@@ -1438,7 +1467,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007E2");
+                append("HOST_BUILD=007F3");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1564,10 +1593,10 @@ public final class MainActivity extends Activity {
         String nativeHash = digest(nativeCode);
 
         boolean valid =
-            core.length == 164864 &&
+            core.length == 168960 &&
             nativeCode.length == 7408 &&
             coreHash.equals(
-                "9d4358fc30f96200aff330a3ec8784420e896d35e1e02eccaaee1696c13aa55d") &&
+                "69c5fe61cd1600436de159565e5cedc55d643f329c515dc3680e208985376748") &&
             nativeHash.equals(
                 "07dc53685ec1633aa5774fc5375070065063eb7e4c47642d95482f7ad66c111d");
 
@@ -2111,6 +2140,13 @@ public final class MainActivity extends Activity {
 
         if (persistentCore != null)
             persistentCore.stop();
+
+        RuntimeProcess.setClipboardEndpoint(null);
+
+        if (clipboardBridge != null) {
+            clipboardBridge.close();
+            clipboardBridge = null;
+        }
 
         super.onDestroy();
     }

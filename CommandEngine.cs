@@ -536,6 +536,80 @@ internal static class CommandEngine
         string? Output,
         bool Append);
 
+    private static bool IsClipboardQuery(
+        string[] args)
+    {
+        if (args.Length == 0)
+            return false;
+
+        if (args[0] == "epkg")
+        {
+            if (args.Length == 2 &&
+                args[1] == "list")
+                return true;
+
+            if (args.Length == 3 &&
+                args[1] is "verify" or "path" or "info")
+                return true;
+
+            return false;
+        }
+
+        return args[0] switch
+        {
+            "tslist" => args.Length == 1,
+
+            "tsscreen" => args.Length == 2,
+
+            "tscell" => args.Length == 4,
+
+            _ => false
+        };
+    }
+
+    private static bool IsSystemClipboardPipeline(
+        PreparedStage[] stages)
+    {
+        if (stages.Length != 2)
+            return false;
+
+        PreparedStage producer = stages[0];
+        PreparedStage consumer = stages[1];
+
+        if (!IsClipboardQuery(producer.Arguments))
+            return false;
+
+        if (consumer.Arguments.Length != 1 ||
+            !Clipboard.IsCommand(
+                consumer.Arguments[0]))
+            return false;
+
+        return producer.Input is null &&
+            producer.Output is null &&
+            consumer.Input is null &&
+            consumer.Output is null;
+    }
+
+    private static int ExecuteSystemClipboardPipeline(
+        PreparedStage[] stages)
+    {
+        using Clipboard.Capture capture = new();
+
+        int result = ExecuteBinary(
+            stages[0].Arguments,
+            null,
+            capture);
+
+        if (result != 0)
+            return result;
+
+        capture.Position = 0;
+
+        return Clipboard.Execute(
+            stages[1].Arguments,
+            capture);
+    }
+
     private static int ExecuteJob(Job job)
     {
         PreparedStage[] stages = job.Stages
@@ -562,6 +636,12 @@ internal static class CommandEngine
 
         if (stages.Length == 1)
             return ExecuteStage(stages[0], null, null);
+
+        // Package and session queries must remain
+        // on the command controller thread.
+        if (IsSystemClipboardPipeline(stages))
+            return ExecuteSystemClipboardPipeline(
+                stages);
 
         foreach (PreparedStage stage in stages)
         {
@@ -668,6 +748,9 @@ internal static class CommandEngine
     {
         try
         {
+            if (Clipboard.IsCommand(args[0]))
+                return Clipboard.Execute(args, input);
+
             if (args[0] == "cat")
             {
                 if (args.Length == 1)
@@ -857,9 +940,22 @@ internal static class CommandEngine
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
                         "tsnew tslist tssend tsread tsresize tswait tsclose " +
                         "screen screenprobe tsscreen tscell " +
-                        "tstype tskey tsbytes epkg");
+                        "tstype tskey tsbytes epkg ecp evix-clipboard-set");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
+
+                    output.WriteLine(
+                        "Clipboard: ecp TEXT | COMMAND pipe ecp");
+
+                    output.WriteLine(
+                        "Clipboard input: ecp < FILE");
+
+                    output.WriteLine(
+                        "Clipboard alias: evix-clipboard-set");
+
+                    output.WriteLine(
+                        "System queries: epkg list/verify/path/info, " +
+                        "tslist, tsscreen, tscell | ecp");
                     break;
 
                 case "tstype":

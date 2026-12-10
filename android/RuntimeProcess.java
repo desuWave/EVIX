@@ -29,6 +29,22 @@ final class RuntimeProcess {
 
     private RuntimeProcess() {}
 
+    private static volatile String clipboardEndpoint;
+
+    static void setClipboardEndpoint(String endpoint) {
+        clipboardEndpoint = endpoint;
+    }
+
+    private static void configureClipboard(
+        Map<String,String> environment
+    ) {
+        String endpoint = clipboardEndpoint;
+
+        if (endpoint != null)
+            environment.put(
+                "EVIX_CLIPBOARD_SOCKET", endpoint);
+    }
+
     static boolean acquire() {
         return busy.compareAndSet(false, true);
     }
@@ -281,6 +297,14 @@ final class RuntimeProcess {
 
         environment.put("PATH", "/system/bin");
 
+        configureClipboard(environment);
+
+        environment.put("EVIX_DIRECT_HOST",
+            executable.getAbsolutePath());
+
+        environment.put("EVIX_DIRECT_RUNTIME",
+            runtime.getAbsolutePath());
+
         environment.put("HOME",
             home.getAbsolutePath());
 
@@ -403,6 +427,14 @@ final class RuntimeProcess {
         environment.clear();
 
         environment.put("PATH", "/system/bin");
+
+        configureClipboard(environment);
+
+        environment.put("EVIX_DIRECT_HOST",
+            executable.getAbsolutePath());
+
+        environment.put("EVIX_DIRECT_RUNTIME",
+            runtime.getAbsolutePath());
 
         environment.put("HOME",
             home.getAbsolutePath());
