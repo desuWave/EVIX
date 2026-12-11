@@ -1462,6 +1462,19 @@ internal static class Packages
         return (manifest, tree, path);
     }
 
+    internal static (
+        Manifest Manifest,
+        string Root,
+        string File)
+        ResolveRuntimeExtension(
+            string store,
+            string id,
+            string relative)
+    {
+        return ResolveComponent(
+            store, id, relative);
+    }
+
     private static string ManagedHost(
         Manifest manifest,
         string componentRoot,
@@ -1557,6 +1570,35 @@ internal static class Packages
 
         throw new InvalidOperationException(
             "Unsupported managed host.");
+    }
+
+    private static RuntimeExtensions.LaunchExtension[]
+        SelectRuntimeExtension(
+            string store,
+            bool managed,
+            string interpreter)
+    {
+        if (!managed ||
+            Path.GetFileName(interpreter) !=
+                "libevix_clr.so")
+        {
+            return Array.Empty<
+                RuntimeExtensions.LaunchExtension>();
+        }
+
+        // Preserve the qualified base profile
+        // before any new managed execution.
+        if (RuntimeInventory.Execute(
+                new[] { "runtime", "verify" },
+                TextWriter.Null) != 0)
+        {
+            throw new InvalidDataException(
+                "Base Runtime integrity " +
+                "verification failed.");
+        }
+
+        return RuntimeExtensions.ResolveLaunch(
+            store);
     }
 
     private static string ReadEntryPoint(
@@ -1655,6 +1697,10 @@ internal static class Packages
                 "Component host unavailable.",
                 interpreter);
 
+        var runtimeExtension =
+            SelectRuntimeExtension(
+                store, managed, interpreter);
+
         System.Diagnostics.ProcessStartInfo start =
             new()
             {
@@ -1667,8 +1713,16 @@ internal static class Packages
             };
 
         if (managed)
+        {
             start.ArgumentList.Add(
                 ManagedHostArgument(interpreter));
+
+            foreach (var item in runtimeExtension)
+            {
+                start.ArgumentList.Add("--extension");
+                start.ArgumentList.Add(item.File);
+            }
+        }
 
         start.ArgumentList.Add(
             component.File);
@@ -1695,7 +1749,9 @@ internal static class Packages
         // global store lock still protects resolution.
         using ComponentLease executionLease =
             AcquireComponentLease(
-                store, component.Manifest);
+                store,
+                component.Manifest,
+                runtimeExtension.Select(x => x.Manifest));
 
         // Component leases now protect execution.
         // Independent package operations may proceed.
@@ -1855,7 +1911,9 @@ internal static class Packages
     }
 
     private static ComponentLease AcquireComponentLease(
-        string root, Manifest manifest)
+        string root,
+        Manifest manifest,
+        IEnumerable<Manifest> runtimeManifests)
     {
         ComponentLease lease = new();
 
@@ -1896,6 +1954,12 @@ internal static class Packages
         try
         {
             Visit(manifest);
+
+            foreach (Manifest runtimeManifest
+                     in runtimeManifests)
+            {
+                Visit(runtimeManifest);
+            }
 
             return lease;
         }
@@ -1949,6 +2013,10 @@ internal static class Packages
                 "Component host unavailable.",
                 interpreter);
 
+        var runtimeExtension =
+            SelectRuntimeExtension(
+                store, managed, interpreter);
+
         List<string> command = new()
         {
             "tsnew",
@@ -1956,8 +2024,16 @@ internal static class Packages
         };
 
         if (managed)
+        {
             command.Add(
                 ManagedHostArgument(interpreter));
+
+            foreach (var item in runtimeExtension)
+            {
+                command.Add("--extension");
+                command.Add(item.File);
+            }
+        }
 
         command.Add(component.File);
 
@@ -2016,7 +2092,9 @@ internal static class Packages
 
             ComponentLease lease =
                 AcquireComponentLease(
-                    store, component.Manifest);
+                    store,
+                    component.Manifest,
+                    runtimeExtension.Select(x => x.Manifest));
 
             try
             {
@@ -6131,6 +6209,10 @@ internal static class Packages
 
         RecoverStore(root, Console.Error);
 
+        if (args[0] == "runtime")
+            return RuntimeExtensions.Execute(
+                root, args, output);
+
         if (args[1] == "recover")
         {
             output.WriteLine("STORE_RECOVERY=PASS");
@@ -6311,6 +6393,9 @@ internal static class Packages
 
                 using FileStream removalLease =
                     OpenLease(root, id, true);
+
+                RuntimeExtensions.RequirePackageRemovable(
+                    root, id);
 
                 RequireRemovable(root, id);
 

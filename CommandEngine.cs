@@ -542,6 +542,9 @@ internal static class CommandEngine
         if (args.Length == 0)
             return false;
 
+        if (args[0] == "runtime")
+            return RuntimeInventory.IsQuery(args);
+
         if (args[0] == "epkg")
         {
             if (args.Length == 2 &&
@@ -605,9 +608,10 @@ internal static class CommandEngine
 
         capture.Position = 0;
 
-        return Clipboard.Execute(
+        return ExecuteBinary(
             stages[1].Arguments,
-            capture);
+            capture,
+            Stream.Null);
     }
 
     private static int ExecuteJob(Job job)
@@ -650,7 +654,7 @@ internal static class CommandEngine
             if (name is "cd" or "export" or "unset" or "exit"
                 || ProcessJobs.IsCommand(name)
                 || Terminal.IsSessionCommand(name)
-                || name == "epkg")
+                || name == "epkg" || name == "runtime")
             {
                 throw new FormatException(
                     "State-changing command inside pipeline.");
@@ -940,7 +944,7 @@ internal static class CommandEngine
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
                         "tsnew tslist tssend tsread tsresize tswait tsclose " +
                         "screen screenprobe tsscreen tscell " +
-                        "tstype tskey tsbytes epkg ecp evix-clipboard-set");
+                        "tstype tskey tsbytes epkg runtime ecp evix-clipboard-set");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
 
@@ -988,6 +992,10 @@ internal static class CommandEngine
 
                 case "screenprobe":
                     return TerminalScreen.Probe(output);
+
+                case "runtime":
+                    return RuntimeInventory.Execute(
+                        args, output);
 
                 case "epkg":
                     return Packages.Execute(

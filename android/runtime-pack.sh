@@ -111,13 +111,46 @@ test "$(find "$managed" -name '*.dll' | wc -l)" -eq 39
 
 test "$(find "$native" -name '*.so' | wc -l)" -eq 7
 
-bash android/gnu-build.sh \
-    android/evix-clr.c \
-    "$native/libevix_clr.so"
+if [[ -n "${EVIX_QUALIFIED_NATIVE_HOST:-}" ||
+      -n "${EVIX_QUALIFIED_NATIVE_PTY:-}" ||
+      -n "${EVIX_QUALIFIED_NATIVE_MANIFEST:-}" ]]
+then
+    : "${EVIX_QUALIFIED_NATIVE_HOST:?}"
+    : "${EVIX_QUALIFIED_NATIVE_PTY:?}"
+    : "${EVIX_QUALIFIED_NATIVE_MANIFEST:?}"
 
-bash android/gnu-build.sh \
-    pty-launch.c \
-    "$native/libevix_pty.so"
+    test -f "$EVIX_QUALIFIED_NATIVE_HOST"
+    test -f "$EVIX_QUALIFIED_NATIVE_PTY"
+    test -f "$EVIX_QUALIFIED_NATIVE_MANIFEST"
+
+    sha256sum -c --quiet \
+        "$EVIX_QUALIFIED_NATIVE_MANIFEST"
+
+    install -m 755 \
+        "$EVIX_QUALIFIED_NATIVE_HOST" \
+        "$native/libevix_clr.so"
+
+    install -m 755 \
+        "$EVIX_QUALIFIED_NATIVE_PTY" \
+        "$native/libevix_pty.so"
+
+    cmp "$EVIX_QUALIFIED_NATIVE_HOST" \
+        "$native/libevix_clr.so"
+
+    cmp "$EVIX_QUALIFIED_NATIVE_PTY" \
+        "$native/libevix_pty.so"
+
+    echo "PREQUALIFIED_NATIVE_PACKAGING=PASS"
+    echo "NATIVE_REBUILD_COUNT=0"
+else
+    bash android/gnu-build.sh \
+        android/evix-clr.c \
+        "$native/libevix_clr.so"
+
+    bash android/gnu-build.sh \
+        pty-launch.c \
+        "$native/libevix_pty.so"
+fi
 
 test "$(find "$native" -name '*.so' | wc -l)" -eq 9
 

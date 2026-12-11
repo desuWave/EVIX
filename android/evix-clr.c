@@ -6,6 +6,8 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <limits.h>
+#include <sys/stat.h>
+#include <strings.h>
 
 typedef int (*clr_init_t)(
     const char *,
@@ -66,7 +68,102 @@ static int is_dll(const char *name)
         strcmp(name + length - 4, ".dll") == 0;
 }
 
-static char *create_tpa(const char *runtime)
+#define EXTENSION_LIMIT 4
+
+static const struct
+{
+    const char *name;
+    off_t size;
+}
+extension_catalog[] = {
+    {
+        "System.Runtime.Numerics.dll",
+        135168
+    },
+    {
+        "System.Collections.Immutable.dll",
+        241152
+    },
+    {
+        "System.Reflection.Metadata.dll",
+        493568
+    },
+    {
+        "System.IO.MemoryMappedFiles.dll",
+        39936
+    }
+};
+
+static const char *filename_of(
+    const char *path)
+{
+    const char *slash = strrchr(path, '/');
+
+    return slash ? slash + 1 : path;
+}
+
+static void validate_extension(
+    const char *path)
+{
+    if (!path ||
+        path[0] != '/' ||
+        strchr(path, ':') ||
+        strchr(path, '\n') ||
+        strchr(path, '\r'))
+    {
+        fail("Invalid extension path");
+    }
+
+    const char *name = filename_of(path);
+
+    off_t expected_size = -1;
+
+    for (size_t i = 0;
+         i < sizeof(extension_catalog) /
+             sizeof(extension_catalog[0]);
+         i++)
+    {
+        if (strcmp(
+                name,
+                extension_catalog[i].name) == 0)
+        {
+            expected_size =
+                extension_catalog[i].size;
+
+            break;
+        }
+    }
+
+    if (expected_size < 0)
+        fail("Extension outside pilot catalog");
+
+    struct stat status;
+
+    if (lstat(path, &status) != 0 ||
+        !S_ISREG(status.st_mode))
+    {
+        fail("Extension is not a regular file");
+    }
+
+    if (status.st_size != expected_size)
+        fail("Extension size mismatch");
+
+    char canonical[PATH_MAX];
+
+    if (!realpath(path, canonical) ||
+        strcmp(path, canonical) != 0)
+    {
+        fail("Noncanonical extension path");
+    }
+
+    if (access(path, R_OK) != 0)
+        fail("Extension unavailable");
+}
+
+static char *create_tpa(
+    const char *runtime,
+    const char *const *extensions,
+    unsigned int extension_count)
 {
     DIR *directory = opendir(runtime);
 
@@ -85,6 +182,18 @@ static char *create_tpa(const char *runtime)
 
     while ((entry = readdir(directory)) != NULL)
     {
+        for (unsigned int i = 0;
+             i < extension_count;
+             i++)
+        {
+            if (strcasecmp(
+                    entry->d_name,
+                    filename_of(extensions[i])) == 0)
+            {
+                fail("Extension TPA collision");
+            }
+        }
+
         if (!is_dll(entry->d_name))
             continue;
 
@@ -118,6 +227,49 @@ static char *create_tpa(const char *runtime)
     if (count == 0)
         fail("No managed assemblies");
 
+    printf(
+        "EVIX_CLR_BASE_TPA_COUNT=%u\n",
+        count);
+
+    for (unsigned int i = 0;
+         i < extension_count;
+         i++)
+    {
+        const char *extension = extensions[i];
+
+        validate_extension(extension);
+
+        size_t length = strlen(extension);
+
+        char *next = realloc(
+            result, used + length + 2);
+
+        if (!next)
+            fail("Extension TPA allocation");
+
+        result = next;
+
+        memcpy(
+            result + used,
+            extension,
+            length);
+
+        used += length;
+
+        result[used++] = ':';
+        result[used] = '\0';
+
+        count++;
+
+        printf(
+            "EVIX_CLR_EXTENSION_PATH=%s\n",
+            extension);
+    }
+
+    printf(
+        "EVIX_CLR_EXTENSION_TPA_COUNT=%u\n",
+        extension_count);
+
     printf("EVIX_CLR_TPA_COUNT=%u\n", count);
 
     return result;
@@ -128,13 +280,57 @@ int main(int argc, char **argv)
     if (argc < 3)
     {
         fprintf(stderr,
-            "Usage: evix-clr RUNTIME ASSEMBLY [ARGS]\n");
+            "Usage: evix-clr RUNTIME [--extension DLL]... ASSEMBLY [ARGS]\n");
 
         return 2;
     }
 
     const char *runtime = argv[1];
-    const char *assembly = argv[2];
+
+    const char *extensions[EXTENSION_LIMIT];
+
+    unsigned int extension_count = 0;
+
+    int assembly_index = 2;
+
+    while (assembly_index < argc &&
+           strcmp(argv[assembly_index],
+                  "--extension") == 0)
+    {
+        if (assembly_index + 2 >= argc)
+            fail("Incomplete extension arguments");
+
+        if (extension_count >= EXTENSION_LIMIT)
+            fail("Extension count limit exceeded");
+
+        const char *extension =
+            argv[assembly_index + 1];
+
+        validate_extension(extension);
+
+        for (unsigned int i = 0;
+             i < extension_count;
+             i++)
+        {
+            if (strcasecmp(
+                    filename_of(extensions[i]),
+                    filename_of(extension)) == 0)
+            {
+                fail("Duplicate runtime extension");
+            }
+        }
+
+        extensions[extension_count++] =
+            extension;
+
+        assembly_index += 2;
+    }
+
+    if (assembly_index >= argc)
+        fail("Managed assembly argument missing");
+
+    const char *assembly =
+        argv[assembly_index];
 
     if (access(assembly, R_OK) != 0)
         fail("Managed assembly unavailable");
@@ -171,7 +367,8 @@ int main(int argc, char **argv)
 
     puts("EVIX_CLR_SYMBOLS=PASS");
 
-    char *tpa = create_tpa(runtime);
+    char *tpa = create_tpa(
+        runtime, extensions, extension_count);
 
     char *app = strdup(assembly);
 
@@ -246,8 +443,8 @@ int main(int argc, char **argv)
     status = execute(
         host,
         domain,
-        argc - 3,
-        (const char **)(argv + 3),
+        argc - assembly_index - 1,
+        (const char **)(argv + assembly_index + 1),
         assembly,
         &managed_exit);
 

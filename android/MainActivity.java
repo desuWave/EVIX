@@ -152,7 +152,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007F3");
+        subtitle.setText("Micro System | Android Host 007F6");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -253,7 +253,7 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007F3");
+        append("HOST_BUILD=007F6");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
@@ -1467,7 +1467,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007F3");
+                append("HOST_BUILD=007F6");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1593,12 +1593,12 @@ public final class MainActivity extends Activity {
         String nativeHash = digest(nativeCode);
 
         boolean valid =
-            core.length == 168960 &&
-            nativeCode.length == 7408 &&
+            core.length == 219136 &&
+            nativeCode.length == 18328 &&
             coreHash.equals(
-                "69c5fe61cd1600436de159565e5cedc55d643f329c515dc3680e208985376748") &&
+                "e4f66792088257be03eb44c9e0637adedf01d995a5d7ff73564ecace208e6940") &&
             nativeHash.equals(
-                "07dc53685ec1633aa5774fc5375070065063eb7e4c47642d95482f7ad66c111d");
+                "ebe3c6997fbd43b71b1633a9e9c35f01d64d7b04534d769c07f7a64080944c87");
 
         return "CORE_BYTES=" + core.length +
             "\nNATIVE_BYTES=" + nativeCode.length +
