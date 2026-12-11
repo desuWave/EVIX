@@ -29,6 +29,8 @@ public final class MainActivity extends Activity {
 
     private boolean busy;
 
+    private boolean safPickerPending;
+
     private ClipboardBridge clipboardBridge;
 
     private LinearLayout controls;
@@ -152,7 +154,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007F6");
+        subtitle.setText("Micro System | Android Host 007F7");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -253,7 +255,7 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007F6");
+        append("HOST_BUILD=007F7");
         append("HOST_VERSION=0.2.28-host.7");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
@@ -386,6 +388,11 @@ public final class MainActivity extends Activity {
         android.content.Intent data) {
 
         super.onActivityResult(request, result, data);
+
+        if (request == SafImport.REQUEST) {
+            handleSafResult(result, data);
+            return;
+        }
 
         if (request != 989)
             return;
@@ -651,6 +658,7 @@ public final class MainActivity extends Activity {
                 append("  apk status");
                 append("  help version host verify");
                 append("  storage selftest uname id pwd");
+                append("  import | import list | import verify | import help");
                 append("  clear exit man");
                 append("DISPLAY:");
                 append("  eim normal status navigation full");
@@ -678,6 +686,14 @@ public final class MainActivity extends Activity {
                     "Managed execution, editing, signing, " +
                     "installation and removal are not connected.",
                     "apk\n    apk status");
+                return;
+
+            case "import":
+            case "import list":
+            case "import verify":
+            case "import help":
+
+                append(SafImport.help());
                 return;
 
             case "help":
@@ -1210,6 +1226,13 @@ public final class MainActivity extends Activity {
         input.setText("");
         append("EVIX $ " + command);
 
+        if (command.equals("import") ||
+            command.startsWith("import ")) {
+
+            routeSafImport(command);
+            return;
+        }
+
         if (command.equals("eim")) {
             append("EIM=" + DISPLAY_MODES[displayMode]);
             append("eim normal|status|navigation|full");
@@ -1452,6 +1475,7 @@ public final class MainActivity extends Activity {
         switch (command) {
             case "help":
                 append("help version host verify storage");
+                append("import | import list | import verify | import help");
                 append("apk [status]");
                 append("selftest uname id pwd clear");
                 append("exit man [COMMAND]");
@@ -1467,7 +1491,7 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007F6");
+                append("HOST_BUILD=007F7");
                 append("HOST_VERSION=0.2.28-host.7");
                 break;
 
@@ -1517,6 +1541,173 @@ public final class MainActivity extends Activity {
             default:
                 append("EVIX_RUNTIME_NOT_CONNECTED");
                 append("Type help.");
+        }
+    }
+
+    private void routeSafImport(String command) {
+
+        if (command.equals("import help")) {
+            append(SafImport.help());
+            return;
+        }
+
+        if (!command.equals("import") &&
+            !command.equals("import list") &&
+            !command.equals("import verify")) {
+            append("IMPORT_INVALID_COMMAND");
+            append(SafImport.help());
+            return;
+        }
+
+        if (persistentCore != null) {
+            append("IMPORT_REQUIRES_CORE_CLOSED");
+            return;
+        }
+
+        if (safPickerPending) {
+            append("IMPORT_PICKER_ALREADY_OPEN");
+            return;
+        }
+
+        if (!RuntimeProcess.acquire()) {
+            append("IMPORT_RUNTIME_BUSY");
+            return;
+        }
+
+        if (command.equals("import list") ||
+            command.equals("import verify")) {
+
+            startSafWorker(
+                null,
+                command.equals("import verify"));
+
+            return;
+        }
+
+        RuntimeProcess.release();
+
+        try {
+
+            safPickerPending = true;
+
+            startActivityForResult(
+                SafImport.picker(),
+                SafImport.REQUEST);
+
+            append("IMPORT_PICKER_OPENED");
+
+        } catch (Exception ex) {
+
+            safPickerPending = false;
+
+            append("IMPORT_PICKER_ERROR=" +
+                ex.getClass().getSimpleName());
+        }
+    }
+
+    private void handleSafResult(
+        int result,
+        android.content.Intent data
+    ) {
+
+        safPickerPending = false;
+
+        if (result != RESULT_OK || data == null) {
+            append("SAF_IMPORT=CANCELLED");
+            return;
+        }
+
+        if (persistentCore != null || busy) {
+            append("IMPORT_HOST_BUSY");
+            return;
+        }
+
+        java.util.ArrayList<android.net.Uri> selected;
+
+        try {
+
+            selected = SafImport.selection(data);
+
+        } catch (Exception ex) {
+
+            append("IMPORT_SELECTION_ERROR=" +
+                ex.getClass().getSimpleName());
+
+            append("SAF_IMPORT=FAIL");
+            return;
+        }
+
+        if (!RuntimeProcess.acquire()) {
+            append("IMPORT_RUNTIME_BUSY");
+            return;
+        }
+
+        startSafWorker(selected, false);
+    }
+
+    private void startSafWorker(
+        java.util.ArrayList<android.net.Uri> selected,
+        boolean verifyOnly
+    ) {
+
+        busy = true;
+
+        append(verifyOnly ?
+            "IMPORT_VERIFY_STARTING" :
+            selected == null ?
+                "IMPORT_LIST_STARTING" :
+                "SAF_IMPORT_STARTING");
+
+        final Context context =
+            getApplicationContext();
+
+        Thread worker = new Thread(() -> {
+
+            String result;
+
+            try {
+
+                result = verifyOnly ?
+                    SafImport.verify(context) :
+                    selected == null ?
+                        SafImport.list(context) :
+                        SafImport.importFiles(
+                            context, selected);
+
+            } catch (Exception ex) {
+
+                result = "SAF_IMPORT=FAIL\n" +
+                    "IMPORT_ERROR=" +
+                    ex.getClass().getSimpleName();
+            }
+            finally {
+                RuntimeProcess.release();
+            }
+
+            final String message = result;
+
+            runOnUiThread(() -> {
+
+                busy = false;
+
+                if (!isDestroyed() && !isFinishing())
+                    append(message);
+            });
+
+        }, "EVIX-saf-import");
+
+        try {
+
+            worker.start();
+
+        } catch (RuntimeException ex) {
+
+            busy = false;
+
+            RuntimeProcess.release();
+
+            append("IMPORT_WORKER_ERROR=" +
+                ex.getClass().getSimpleName());
         }
     }
 

@@ -28,7 +28,8 @@ javac -encoding UTF-8 \
     android/VisionService.java \
     android/CameraService.java \
     android/RuntimeProcess.java \
-    android/ClipboardBridge.java
+    android/ClipboardBridge.java \
+    android/SafImport.java
 
 echo "JAVA_HOST_COMPILE=PASS"
 

@@ -1,0 +1,113 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+
+internal static class BadAppleProbe
+{
+    private static int Main(string[] args)
+    {
+        Console.WriteLine(
+            "APPLICATION=EVIX.BadAppleProbe");
+
+        Console.WriteLine(
+            "APPLICATION_VERSION=1.0.0");
+
+        try
+        {
+            if (args.Length != 3)
+                throw new ArgumentException(
+                    "Expected FILE SIZE SHA256");
+
+            string path = Path.GetFullPath(args[0]);
+
+            if (!long.TryParse(
+                    args[1], out long expectedSize) ||
+                expectedSize < 0)
+                throw new ArgumentException(
+                    "Invalid expected size");
+
+            string expectedHash = args[2];
+
+            if (expectedHash.Length != 64)
+                throw new ArgumentException(
+                    "Invalid SHA-256 reference");
+
+            Console.WriteLine(
+                "MANAGED_ARGUMENTS=PASS");
+
+            Console.WriteLine(
+                "APPLICATION_ASSEMBLY=" +
+                typeof(BadAppleProbe)
+                    .Assembly.Location);
+
+            Console.WriteLine(
+                "APPLICATION_HOME=" +
+                Environment.GetEnvironmentVariable(
+                    "HOME"));
+
+            Console.WriteLine(
+                "SOURCE_FILE=" + path);
+
+            using FileStream stream =
+                new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read);
+
+            long size = stream.Length;
+
+            string hash =
+                Convert.ToHexString(
+                    SHA256.HashData(stream))
+                .ToLowerInvariant();
+
+            Console.WriteLine(
+                "SOURCE_BYTES=" + size);
+
+            Console.WriteLine(
+                "SOURCE_SHA256=" + hash);
+
+            bool sizeValid =
+                size == expectedSize;
+
+            bool hashValid =
+                string.Equals(
+                    hash,
+                    expectedHash,
+                    StringComparison.OrdinalIgnoreCase);
+
+            Console.WriteLine(
+                "SOURCE_SIZE_MATCH=" +
+                (sizeValid ? "PASS" : "FAIL"));
+
+            Console.WriteLine(
+                "SOURCE_HASH_MATCH=" +
+                (hashValid ? "PASS" : "FAIL"));
+
+            bool valid = sizeValid && hashValid;
+
+            Console.WriteLine(
+                "BAD_APPLE_INTEGRITY=" +
+                (valid ? "PASS" : "FAIL"));
+
+            if (valid)
+                Console.WriteLine(
+                    "EXTERNAL_MANAGED_APPLICATION=PASS");
+
+            return valid ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(
+                "APPLICATION_ERROR=" +
+                ex.GetType().Name +
+                ": " + ex.Message);
+
+            Console.WriteLine(
+                "EXTERNAL_MANAGED_APPLICATION=FAIL");
+
+            return 2;
+        }
+    }
+}
