@@ -312,7 +312,7 @@ final class RuntimeProcess {
             temporary.getAbsolutePath());
 
         environment.put("EVIX_PACKAGE_ROOT",
-            packages.getAbsolutePath());
+            packages.getCanonicalPath());
 
         environment.put("LD_LIBRARY_PATH",
             runtime.getAbsolutePath() + ":" +
@@ -443,7 +443,7 @@ final class RuntimeProcess {
             temporary.getAbsolutePath());
 
         environment.put("EVIX_PACKAGE_ROOT",
-            packages.getAbsolutePath());
+            packages.getCanonicalPath());
 
         environment.put("LD_LIBRARY_PATH",
             runtime.getAbsolutePath() + ":" +
