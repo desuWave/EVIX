@@ -71,6 +71,20 @@ EVIX does not yet provide a complete replacement for Termux.
 - [Security](SECURITY.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 
+## Development contributors
+
+EVIX is developed through sustained human-AI collaboration.
+
+- **Once N (Once)** — Project Founder & Development Coordinator.
+- **Janna (chan989/jnhen)** — AI Development Collaborator,
+  based on ChatGPT by OpenAI.
+
+The project explicitly acknowledges human-directed development,
+AI-generated source code and practical qualification.
+
+- [Contributors](CONTRIBUTORS.md)
+- [Development history](docs/DEVELOPMENT-HISTORY.md)
+
 ## License
 
 EVIX-owned source code is licensed under the [MIT License](LICENSE).
