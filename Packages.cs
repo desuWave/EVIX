@@ -800,7 +800,8 @@ internal static class Packages
         ZipArchive archive,
         Manifest manifest,
         TextWriter output,
-        Action<string>? prepareStage = null)
+        Action<string>? prepareStage = null,
+        Action<string, string>? publishStage = null)
     {
         FileRecord[] files = manifest.Files!;
 
@@ -839,8 +840,8 @@ internal static class Packages
         string target =
             PackagePath(root, manifest.Id);
 
-        if (File.Exists(target) ||
-            Directory.Exists(target))
+        if (publishStage is null &&
+            TransactionEntryExists(target))
         {
             throw new IOException(
                 "Package already installed.");
@@ -905,7 +906,10 @@ internal static class Packages
 
             prepareStage?.Invoke(stage);
 
-            Directory.Move(stage, target);
+            if (publishStage is null)
+                Directory.Move(stage, target);
+            else
+                publishStage(stage, target);
         }
         finally
         {
@@ -1080,7 +1084,8 @@ internal static class Packages
         string root,
         Stream file,
         TextWriter output,
-        Action<string>? prepareStage = null)
+        Action<string>? prepareStage = null,
+        Action<string, string>? publishStage = null)
     {
         using ZipArchive archive = new(
             file, ZipArchiveMode.Read);
@@ -1104,7 +1109,7 @@ internal static class Packages
             InstallDirectory(
                 root, archive,
                 initialManifest, output,
-                prepareStage);
+                prepareStage, publishStage);
 
             return;
         }
@@ -1148,8 +1153,8 @@ internal static class Packages
         string target = PackagePath(
             root, manifest.Id);
 
-        if (Directory.Exists(target) ||
-            File.Exists(target))
+        if (publishStage is null &&
+            TransactionEntryExists(target))
         {
             throw new IOException(
                 "Package already installed.");
@@ -1199,7 +1204,10 @@ internal static class Packages
 
             prepareStage?.Invoke(stage);
 
-            Directory.Move(stage, target);
+            if (publishStage is null)
+                Directory.Move(stage, target);
+            else
+                publishStage(stage, target);
         }
         finally
         {
@@ -4974,7 +4982,8 @@ internal static class Packages
     private static void InstallWithProvenance(
         string root,
         string[] args,
-        TextWriter output)
+        TextWriter output,
+        bool upgrade = false)
     {
         RequireArguments(args, 6);
 
@@ -5047,9 +5056,7 @@ internal static class Packages
 
         snapshot.Position = 0;
 
-        InstallArchive(
-            root, snapshot, output,
-            stage =>
+        Action<string> storeProof = stage =>
             {
                 WriteNewFile(
                     Path.Combine(stage, StoredProofName),
@@ -5059,7 +5066,25 @@ internal static class Packages
                     Path.Combine(
                         stage, StoredProofSignatureName),
                     signature);
-            });
+            };
+
+        if (upgrade)
+        {
+            UpgradeArchive(
+                root, snapshot, output,
+                proof, storeProof);
+
+            output.WriteLine(
+                $"PROVENANCE_STORED={manifest.Id}");
+
+            output.WriteLine(
+                "PROVENANCE_UPGRADE=PASS");
+
+            return;
+        }
+
+        InstallArchive(
+            root, snapshot, output, storeProof);
 
         output.WriteLine(
             $"PROVENANCE_STORED={manifest.Id}");
@@ -5921,6 +5946,568 @@ internal static class Packages
         return removed;
     }
 
+
+    private sealed record UpgradeJournal(
+        int Format,
+        string Id,
+        string OldVersion,
+        string OldSha256,
+        string NewVersion,
+        string NewSha256);
+
+    private static string UpgradeJournalPath(
+        string root) =>
+        Path.Combine(root, ".upgrade.json");
+
+    private static string UpgradeBackupPath(
+        string root) =>
+        Path.Combine(root, ".upgrade-backup");
+
+    private static string UpgradeGarbagePath(
+        string root) =>
+        Path.Combine(
+            root,
+            ".stage-" +
+            Guid.NewGuid().ToString("N"));
+
+    private static void ValidateUpgradeJournal(
+        UpgradeJournal journal)
+    {
+        if (journal.Format != 1)
+            throw new InvalidDataException(
+                "Invalid upgrade journal format.");
+
+        ValidateId(journal.Id);
+        ValidateVersion(journal.OldVersion);
+        ValidateVersion(journal.NewVersion);
+
+        if (Version.Parse(journal.NewVersion)
+            .CompareTo(Version.Parse(
+                journal.OldVersion)) <= 0)
+            throw new InvalidDataException(
+                "Invalid upgrade version progression.");
+
+        foreach (string digest in new[] {
+            journal.OldSha256,
+            journal.NewSha256
+        })
+        {
+            if (digest is null ||
+                !Regex.IsMatch(
+                    digest, @"\A[0-9a-f]{64}\z"))
+                throw new InvalidDataException(
+                    "Invalid upgrade digest.");
+        }
+    }
+
+    private static Manifest VerifyUpgradePayload(
+        string directory,
+        string id)
+    {
+        RejectLink(directory);
+
+        if (!Directory.Exists(directory))
+            throw new InvalidDataException(
+                "Invalid upgrade package directory.");
+
+        RejectLink(
+            Path.Combine(directory, ManifestName));
+
+        return VerifyPayload(directory, id);
+    }
+
+    private static bool UpgradeMatches(
+        Manifest manifest,
+        string version,
+        string digest) =>
+        manifest.Version == version &&
+        manifest.Sha256 == digest;
+
+    private static void WriteUpgradeJournal(
+        string root,
+        UpgradeJournal journal)
+    {
+        ValidateUpgradeJournal(journal);
+        RequireNoPendingTransaction(root);
+
+        string path = UpgradeJournalPath(root);
+        string backup = UpgradeBackupPath(root);
+
+        if (TransactionEntryExists(path) ||
+            TransactionEntryExists(backup))
+            throw new InvalidOperationException(
+                "Pending package upgrade.");
+
+        byte[] data =
+            JsonSerializer.SerializeToUtf8Bytes(
+                journal, JsonOptions);
+
+        if (data.Length > TransactionLimit)
+            throw new InvalidDataException(
+                "Upgrade journal exceeds limit.");
+
+        string temporary = Path.Combine(
+            root,
+            ".transaction-" +
+            Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            WriteNewFile(temporary, data);
+            File.Move(temporary, path);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+    }
+
+    // Store lock and exclusive package lease are held.
+    private static void RecoverUpgradeLocked(
+        string root,
+        UpgradeJournal journal,
+        TextWriter diagnostics)
+    {
+        ValidateUpgradeJournal(journal);
+
+        string target =
+            PackagePath(root, journal.Id);
+
+        string backup =
+            UpgradeBackupPath(root);
+
+        string path =
+            UpgradeJournalPath(root);
+
+        bool hasBackup =
+            TransactionEntryExists(backup);
+
+        bool hasTarget =
+            TransactionEntryExists(target);
+
+        if (hasBackup)
+        {
+            Manifest previous =
+                VerifyUpgradePayload(
+                    backup, journal.Id);
+
+            if (!UpgradeMatches(
+                    previous,
+                    journal.OldVersion,
+                    journal.OldSha256))
+                throw new InvalidDataException(
+                    "Upgrade backup identity mismatch.");
+
+            VerifyDependencies(root, previous);
+
+            if (hasTarget)
+            {
+                RejectLink(target);
+
+                if (!Directory.Exists(target))
+                    throw new InvalidDataException(
+                        "Invalid upgrade target.");
+
+                RejectLink(
+                    Path.Combine(target, ManifestName));
+
+                Manifest replacement =
+                    InstalledManifest(
+                        target, journal.Id);
+
+                if (!UpgradeMatches(
+                        replacement,
+                        journal.NewVersion,
+                        journal.NewSha256))
+                    throw new InvalidDataException(
+                        "Unexpected upgrade target.");
+
+                Directory.Move(
+                    target,
+                    UpgradeGarbagePath(root));
+            }
+
+            Directory.Move(backup, target);
+
+            diagnostics.WriteLine(
+                "UPGRADE_RECOVERY=ROLLED_BACK");
+        }
+        else
+        {
+            if (!hasTarget)
+                throw new InvalidDataException(
+                    "Upgrade target and backup missing.");
+
+            Manifest current =
+                VerifyUpgradePayload(
+                    target, journal.Id);
+
+            VerifyDependencies(root, current);
+
+            if (UpgradeMatches(
+                    current,
+                    journal.OldVersion,
+                    journal.OldSha256))
+            {
+                diagnostics.WriteLine(
+                    "UPGRADE_RECOVERY=OLD_RETAINED");
+            }
+            else if (UpgradeMatches(
+                         current,
+                         journal.NewVersion,
+                         journal.NewSha256))
+            {
+                diagnostics.WriteLine(
+                    "UPGRADE_RECOVERY=COMMITTED");
+            }
+            else
+            {
+                throw new InvalidDataException(
+                    "Unknown upgrade target identity.");
+            }
+        }
+
+        CompleteTransaction(path);
+    }
+
+    private static void RecoverUpgrade(
+        string root,
+        TextWriter diagnostics)
+    {
+        string path = UpgradeJournalPath(root);
+
+        if (!TransactionEntryExists(path))
+        {
+            if (TransactionEntryExists(
+                    UpgradeBackupPath(root)))
+                throw new InvalidDataException(
+                    "Orphan upgrade backup.");
+
+            return;
+        }
+
+        RequireNoPendingTransaction(root);
+        RejectLink(path);
+
+        UpgradeJournal journal =
+            JsonSerializer.Deserialize<UpgradeJournal>(
+                ReadBoundedFile(
+                    path, TransactionLimit),
+                JsonOptions)
+            ?? throw new InvalidDataException(
+                "Missing upgrade journal.");
+
+        ValidateUpgradeJournal(journal);
+
+        using FileStream lease =
+            OpenLease(root, journal.Id, true);
+
+        RecoverUpgradeLocked(
+            root, journal, diagnostics);
+    }
+
+    private static void Upgrade(
+        string root,
+        string archivePath,
+        TextWriter output)
+    {
+        using FileStream file =
+            File.OpenRead(archivePath);
+
+        UpgradeArchive(root, file, output);
+    }
+
+
+    private static string? ReadInstalledPublisher(
+        string root,
+        string directory,
+        Manifest installed)
+    {
+        RejectLink(directory);
+
+        string proofPath =
+            Path.Combine(directory, StoredProofName);
+
+        string signaturePath =
+            Path.Combine(
+                directory, StoredProofSignatureName);
+
+        bool hasProof =
+            TransactionEntryExists(proofPath);
+
+        bool hasSignature =
+            TransactionEntryExists(signaturePath);
+
+        if (!hasProof && !hasSignature)
+            return null;
+
+        if (!hasProof || !hasSignature)
+            throw new InvalidDataException(
+                "Incomplete stored provenance.");
+
+        RejectLink(proofPath);
+        RejectLink(signaturePath);
+
+        byte[] data =
+            ReadBoundedFile(proofPath, ProofLimit);
+
+        byte[] signature =
+            ReadBoundedFile(
+                signaturePath, SignatureSize);
+
+        ProvenanceProof unverified =
+            JsonSerializer.Deserialize<ProvenanceProof>(
+                data, JsonOptions)
+            ?? throw new InvalidDataException(
+                "Missing stored provenance.");
+
+        ValidateProof(unverified);
+
+        using ECDsa key =
+            TrustedKey(root, unverified.Publisher);
+
+        ProvenanceProof authenticated =
+            AuthenticateProof(
+                key,
+                unverified.Publisher,
+                data,
+                signature);
+
+        if (!SameManifest(
+                installed, authenticated.Component))
+            throw new InvalidDataException(
+                "Installed provenance manifest mismatch.");
+
+        return authenticated.Publisher;
+    }
+
+    private static void UpgradeArchive(
+        string root,
+        Stream file,
+        TextWriter output,
+        ProvenanceProof? proof = null,
+        Action<string>? prepareStage = null)
+    {
+        RequireNoPendingTransaction(root);
+
+        if (!file.CanRead || !file.CanSeek)
+            throw new InvalidDataException(
+                "Upgrade requires a readable seekable stream.");
+
+        file.Position = 0;
+
+        Manifest incoming;
+
+        using (ZipArchive archive = new(
+            file, ZipArchiveMode.Read, true))
+        {
+            ZipArchiveEntry metadata =
+                archive.GetEntry(ManifestName)
+                ?? throw new InvalidDataException(
+                    "Missing upgrade manifest.");
+
+            using Stream source = metadata.Open();
+
+            incoming = ReadManifest(source);
+        }
+
+        file.Position = 0;
+
+        string target =
+            PackagePath(root, incoming.Id);
+
+        if (!Directory.Exists(target))
+            throw new DirectoryNotFoundException(
+                "Package not installed.");
+
+        using FileStream lease =
+            OpenLease(root, incoming.Id, true);
+
+        RuntimeExtensions.RequirePackageRemovable(
+            root, incoming.Id);
+
+        RequireRemovable(root, incoming.Id);
+
+        Manifest previous =
+            VerifyUpgradePayload(
+                target, incoming.Id);
+
+        VerifyDependencies(root, previous);
+
+        string? publisher =
+            ReadInstalledPublisher(
+                root, target, previous);
+
+        if (proof is null)
+        {
+            if (publisher is not null)
+                throw new InvalidOperationException(
+                    "Authenticated package requires " +
+                    "a provenance-preserving upgrade.");
+        }
+        else
+        {
+            if (publisher is null)
+                throw new InvalidOperationException(
+                    "Installed publisher is not established.");
+
+            if (publisher != proof.Publisher)
+                throw new CryptographicException(
+                    "Upgrade publisher continuity mismatch.");
+
+            if (!SameManifest(incoming, proof.Component))
+                throw new InvalidDataException(
+                    "Upgrade provenance manifest mismatch.");
+
+            if (prepareStage is null)
+                throw new InvalidOperationException(
+                    "Upgrade provenance storage unavailable.");
+        }
+
+        if (Version.Parse(incoming.Version)
+            .CompareTo(Version.Parse(
+                previous.Version)) <= 0)
+            throw new InvalidOperationException(
+                "Upgrade requires a newer version.");
+
+        VerifyDependencies(root, incoming);
+
+        UpgradeJournal journal = new(
+            1,
+            incoming.Id,
+            previous.Version,
+            previous.Sha256,
+            incoming.Version,
+            incoming.Sha256);
+
+        string backup =
+            UpgradeBackupPath(root);
+
+        string path =
+            UpgradeJournalPath(root);
+
+        string? garbage = null;
+        bool committed = false;
+
+        try
+        {
+            InstallArchive(
+                root, file, TextWriter.Null,
+                prepareStage: prepareStage,
+                publishStage: (stage, destination) =>
+                {
+                    if (destination != target)
+                        throw new InvalidDataException(
+                            "Upgrade target mismatch.");
+
+                    Manifest prepared =
+                        VerifyUpgradePayload(
+                            stage, incoming.Id);
+
+                    if (!UpgradeMatches(
+                            prepared,
+                            incoming.Version,
+                            incoming.Sha256))
+                        throw new InvalidDataException(
+                            "Prepared upgrade mismatch.");
+
+                    VerifyDependencies(root, prepared);
+
+                    if (proof is not null &&
+                        (!SameManifest(
+                            prepared, proof.Component) ||
+                         ReadInstalledPublisher(
+                            root, stage, prepared)
+                            != proof.Publisher))
+                    {
+                        throw new InvalidDataException(
+                            "Prepared provenance mismatch.");
+                    }
+
+                    WriteUpgradeJournal(root, journal);
+
+                    Directory.Move(target, backup);
+                    Directory.Move(stage, target);
+
+                    Manifest installed =
+                        VerifyUpgradePayload(
+                            target, incoming.Id);
+
+                    if (!UpgradeMatches(
+                            installed,
+                            incoming.Version,
+                            incoming.Sha256))
+                        throw new InvalidDataException(
+                            "Installed upgrade mismatch.");
+
+                    VerifyDependencies(root, installed);
+
+                    if (proof is not null &&
+                        (!SameManifest(
+                            installed, proof.Component) ||
+                         ReadInstalledPublisher(
+                            root, target, installed)
+                            != proof.Publisher))
+                    {
+                        throw new InvalidDataException(
+                            "Published provenance mismatch.");
+                    }
+
+                    // Commit point.
+                    garbage = UpgradeGarbagePath(root);
+
+                    Directory.Move(backup, garbage);
+
+                    committed = true;
+
+                    CompleteTransaction(path);
+                });
+        }
+        catch
+        {
+            if (TransactionEntryExists(path))
+                RecoverUpgradeLocked(
+                    root, journal, Console.Error);
+
+            throw;
+        }
+
+        if (!committed)
+            throw new InvalidOperationException(
+                "Upgrade was not committed.");
+
+        if (garbage is not null &&
+            Directory.Exists(garbage))
+        {
+            try
+            {
+                Directory.Delete(garbage, true);
+            }
+            catch (IOException)
+            {
+                output.WriteLine(
+                    "UPGRADE_CLEANUP=PENDING");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                output.WriteLine(
+                    "UPGRADE_CLEANUP=PENDING");
+            }
+        }
+
+        Describe(incoming, output);
+
+        output.WriteLine(
+            $"PREVIOUS_VERSION={previous.Version}");
+
+        output.WriteLine(
+            $"UPGRADED={incoming.Id}");
+
+        output.WriteLine(
+            "UPGRADE_TRANSACTION=COMMITTED");
+    }
+
     private static void RecoverStore(
         string root,
         TextWriter diagnostics)
@@ -5928,6 +6515,8 @@ internal static class Packages
         RejectLink(root);
 
         string path = TransactionPath(root);
+
+        RecoverUpgrade(root, diagnostics);
 
         TransactionJournal? journal = null;
 
@@ -6038,6 +6627,9 @@ internal static class Packages
             "epkg install ARCHIVE");
 
         output.WriteLine(
+            "epkg upgrade ARCHIVE");
+
+        output.WriteLine(
             "epkg packdir ID VERSION DIRECTORY ARCHIVE " +
             "[ID=VERSION ...]");
 
@@ -6121,6 +6713,9 @@ internal static class Packages
 
         output.WriteLine(
             "epkg install-proof ARCHIVE PROOF KEY_ID SIGNATURE");
+
+        output.WriteLine(
+            "epkg upgrade-proof ARCHIVE PROOF KEY_ID SIGNATURE");
 
         output.WriteLine(
             "epkg provenance-stored ID KEY_ID");
@@ -6272,6 +6867,12 @@ internal static class Packages
 
                 return 0;
 
+            case "upgrade-proof":
+                InstallWithProvenance(
+                    root, args, output, upgrade: true);
+
+                return 0;
+
             case "install-proof":
                 InstallWithProvenance(root, args, output);
                 return 0;
@@ -6311,6 +6912,13 @@ internal static class Packages
 
                 return 0;
             }
+
+            case "upgrade":
+                RequireArguments(args, 3);
+
+                Upgrade(root, args[2], output);
+
+                return 0;
 
             case "install":
                 RequireArguments(args, 3);

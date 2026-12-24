@@ -39,7 +39,12 @@ internal static class RuntimeExtensions
         new(
             "System.IO.MemoryMappedFiles.dll",
             39936,
-            "2c4169597ebd8e2146d455ad5adc338e9abebb2845119b85ef08e914395807f2")
+            "2c4169597ebd8e2146d455ad5adc338e9abebb2845119b85ef08e914395807f2"),
+
+        new(
+            "System.IO.Compression.Brotli.dll",
+            30720,
+            "dcd75bf5be20bfee5cc7d059350bc83e62ec7ccdaccccf0dd09d9188b327d695")
     };
 
     private const int RegistryLimit = 65536;

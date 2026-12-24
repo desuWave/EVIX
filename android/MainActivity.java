@@ -154,7 +154,7 @@ public final class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Micro System | Android Host 007F7");
+        subtitle.setText("Micro System | Android Host 007F9");
         subtitle.setTextColor(Color.LTGRAY);
         subtitle.setTextSize(12);
         root.addView(subtitle);
@@ -255,8 +255,8 @@ public final class MainActivity extends Activity {
 
         append("EVIX.Android 0.2.28");
         append("HOST=READY");
-        append("HOST_BUILD=007F7");
-        append("HOST_VERSION=0.2.28-host.7");
+        append("HOST_BUILD=007F9");
+        append("HOST_VERSION=0.2.28-host.9");
         append("ANDROID_API=" + Build.VERSION.SDK_INT);
         append("ABI=" + Build.SUPPORTED_ABIS[0]);
         append("RUNTIME=CORE_SESSION_AVAILABLE");
@@ -378,6 +378,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+
+        closePresentation();
         VisionService.activityVisible = false;
         super.onStop();
     }
@@ -682,10 +684,18 @@ public final class MainActivity extends Activity {
                     "apk [status]",
                     "EV.APT Android Package Toolkit. " +
                     "Managed components are embedded in EVIX.",
-                    "Status and asset inventory are available. " +
-                    "Managed execution, editing, signing, " +
-                    "installation and removal are not connected.",
-                    "apk\n    apk status");
+                    "APK inspection, update preflight, " +
+                    "installation authorization, session management " +
+                    "and installation status are supported. " +
+                    "Application removal is not provided.",
+                    "apk info\n" +
+                    "    apk permit\n" +
+                    "    apk permit request\n" +
+                    "    apk preflight FILE\n" +
+                    "    apk install FILE\n" +
+                    "    apk install-status\n" +
+                    "    apk sessions\n" +
+                    "    apk cancel ID");
                 return;
 
             case "import":
@@ -1212,6 +1222,540 @@ public final class MainActivity extends Activity {
             scroll.fullScroll(View.FOCUS_DOWN));
     }
 
+    private android.app.Dialog presentationDialog;
+
+    private static final class PresentationFrames {
+
+        final int width;
+        final int height;
+        final byte[][] frames;
+
+        // Explicit constructor avoids the Java 8
+        // synthetic private-constructor marker.
+        PresentationFrames(
+            int width, int height, int count)
+        {
+            this.width = width;
+            this.height = height;
+            this.frames = new byte[count][];
+        }
+    }
+
+    private static int rgbaToArgb(
+        byte[] rgba, int offset)
+    {
+        return
+            ((rgba[offset + 3] & 255) << 24) |
+            ((rgba[offset] & 255) << 16) |
+            ((rgba[offset + 1] & 255) << 8) |
+             (rgba[offset + 2] & 255);
+    }
+
+    private static boolean presentationSelftest() {
+
+        byte[] pixels = {
+            (byte)255, 0, 0, (byte)255,
+            0, (byte)255, 0, (byte)128,
+            0, 0, (byte)255, 64
+        };
+
+        return
+            rgbaToArgb(pixels, 0) == 0xFFFF0000 &&
+            rgbaToArgb(pixels, 4) == 0x8000FF00 &&
+            rgbaToArgb(pixels, 8) == 0x400000FF;
+    }
+
+    private static String presentationHex(
+        byte[] bytes)
+    {
+        StringBuilder text =
+            new StringBuilder(bytes.length * 2);
+
+        for (byte value : bytes) {
+
+            text.append(Character.forDigit(
+                (value & 255) >>> 4, 16));
+
+            text.append(Character.forDigit(
+                value & 15, 16));
+        }
+
+        return text.toString();
+    }
+
+    private static PresentationFrames parsePresentation(
+        String response)
+        throws Exception
+    {
+        if (response.length() > 6300000)
+            throw new IOException(
+                "Presentation response limit exceeded");
+
+        java.util.HashMap<String,String> headers =
+            new java.util.HashMap<>();
+
+        java.util.ArrayList<String> records =
+            new java.util.ArrayList<>();
+
+        boolean hostSuccess = false;
+        boolean commandSuccess = false;
+        boolean complete = false;
+
+        for (String line : response.split("\\r?\\n")) {
+
+            if (line.equals("OUTPUT_TRUNCATED=YES"))
+                throw new IOException(
+                    "Presentation transport truncated");
+
+            if (line.equals("CORE_HOST_EXECUTION=PASS"))
+                hostSuccess = true;
+
+            if (line.equals("CORE_COMMAND_STATUS=SUCCESS"))
+                commandSuccess = true;
+
+            if (line.startsWith("STREAM_")) {
+
+                if (complete)
+                    throw new IOException(
+                        "Unexpected stream header");
+
+                int equal = line.indexOf('=');
+
+                if (equal < 0 ||
+                    headers.put(
+                        line.substring(0, equal),
+                        line.substring(equal + 1)) != null)
+                {
+                    throw new IOException(
+                        "Invalid stream header");
+                }
+
+                if (line.equals("STREAM_END=COMPLETE"))
+                    complete = true;
+
+            } else if (line.startsWith("FRAME=")) {
+
+                if (complete || records.size() >= 64)
+                    throw new IOException(
+                        "Invalid frame count");
+
+                records.add(line);
+            }
+        }
+
+        if (!hostSuccess ||
+            !commandSuccess ||
+            !complete ||
+            !"EVIX_RGBA_BASE64_V1".equals(
+                headers.get("STREAM_FORMAT")))
+        {
+            throw new IOException(
+                "Presentation stream unsuccessful");
+        }
+
+        int width = Integer.parseInt(
+            headers.get("STREAM_WIDTH"));
+
+        int height = Integer.parseInt(
+            headers.get("STREAM_HEIGHT"));
+
+        int count = Integer.parseInt(
+            headers.get("STREAM_COUNT"));
+
+        if (width < 1 || width > 128 ||
+            height < 1 || height > 128 ||
+            count < 1 || count > 64 ||
+            records.size() != count)
+        {
+            throw new IOException(
+                "Invalid presentation dimensions");
+        }
+
+        int frameBytes = width * height * 4;
+
+        long totalBytes = (long)frameBytes * count;
+
+        if (totalBytes > 4194304 ||
+            Integer.parseInt(
+                headers.get("STREAM_FRAME_BYTES"))
+                    != frameBytes ||
+            Long.parseLong(
+                headers.get("STREAM_TOTAL_BYTES"))
+                    != totalBytes)
+        {
+            throw new IOException(
+                "Invalid presentation byte count");
+        }
+
+        PresentationFrames result =
+            new PresentationFrames(
+                width, height, count);
+
+        MessageDigest sequence =
+            MessageDigest.getInstance("SHA-256");
+
+        MessageDigest individual =
+            MessageDigest.getInstance("SHA-256");
+
+        for (int i = 0; i < count; i++) {
+
+            String[] fields =
+                records.get(i).split(" ", 4);
+
+            if (fields.length != 4 ||
+                !fields[0].equals("FRAME=" + i) ||
+                !fields[1].startsWith("TIME=") ||
+                !fields[2].startsWith("SHA256=") ||
+                !fields[3].startsWith("RGBA_BASE64="))
+            {
+                throw new IOException(
+                    "Invalid presentation frame");
+            }
+
+            double time = Double.parseDouble(
+                fields[1].substring(5));
+
+            if (!Double.isFinite(time))
+                throw new IOException(
+                    "Invalid presentation time");
+
+            byte[] pixels =
+                java.util.Base64.getDecoder().decode(
+                    fields[3].substring(12));
+
+            if (pixels.length != frameBytes ||
+                !presentationHex(
+                    individual.digest(pixels))
+                    .equals(fields[2].substring(7)))
+            {
+                throw new IOException(
+                    "Presentation frame hash mismatch");
+            }
+
+            sequence.update(pixels);
+
+            result.frames[i] = pixels;
+        }
+
+        if (!presentationHex(sequence.digest()).equals(
+                headers.get("STREAM_SHA256")))
+            throw new IOException(
+                "Presentation sequence hash mismatch");
+
+        return result;
+    }
+
+    private static final class PresentationPlayback
+        implements Runnable
+    {
+        private final PresentationFrames sequence;
+        private final android.app.Dialog dialog;
+        private final ImageView view;
+        private final android.graphics.Bitmap bitmap;
+        private final android.os.Handler handler;
+        private final int[] argb;
+        private final long interval;
+
+        private int index;
+        private boolean stopped;
+
+        PresentationPlayback(
+            PresentationFrames sequence,
+            android.app.Dialog dialog,
+            ImageView view,
+            long interval)
+        {
+            this.sequence = sequence;
+            this.dialog = dialog;
+            this.view = view;
+            this.interval = interval;
+
+            bitmap =
+                android.graphics.Bitmap.createBitmap(
+                    sequence.width,
+                    sequence.height,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+
+            argb =
+                new int[sequence.width * sequence.height];
+
+            handler =
+                new android.os.Handler(
+                    android.os.Looper.getMainLooper());
+
+            view.setImageBitmap(bitmap);
+        }
+
+        void stop() {
+
+            stopped = true;
+
+            handler.removeCallbacks(this);
+
+            view.setImageDrawable(null);
+        }
+
+        @Override
+        public void run() {
+
+            if (stopped ||
+                !dialog.isShowing() ||
+                index >= sequence.frames.length)
+                return;
+
+            byte[] rgba = sequence.frames[index];
+
+            for (int i = 0; i < argb.length; i++)
+                argb[i] = rgbaToArgb(rgba, i * 4);
+
+            bitmap.setPixels(
+                argb,
+                0,
+                sequence.width,
+                0,
+                0,
+                sequence.width,
+                sequence.height);
+
+            view.invalidate();
+
+            index++;
+
+            if (index < sequence.frames.length)
+                handler.postDelayed(this, interval);
+        }
+    }
+
+    private void closePresentation() {
+
+        if (presentationDialog != null) {
+
+            presentationDialog.dismiss();
+
+            presentationDialog = null;
+        }
+    }
+
+    private void showPresentation(
+        PresentationFrames sequence,
+        long interval)
+    {
+        if (isDestroyed() || isFinishing())
+            return;
+
+        closePresentation();
+
+        final ImageView view = new ImageView(this);
+
+        view.setBackgroundColor(Color.BLACK);
+
+        view.setScaleType(
+            ImageView.ScaleType.FIT_CENTER);
+
+        final android.app.Dialog dialog =
+            new android.app.Dialog(
+                this,
+                android.R.style
+                    .Theme_Black_NoTitleBar_Fullscreen);
+
+        dialog.setContentView(view);
+
+        dialog.setCancelable(true);
+
+        final PresentationPlayback playback =
+            new PresentationPlayback(
+                sequence, dialog, view, interval);
+
+        view.setOnClickListener(v -> dialog.dismiss());
+
+        dialog.setOnDismissListener(d -> {
+
+            playback.stop();
+
+            if (presentationDialog == dialog)
+                presentationDialog = null;
+        });
+
+        presentationDialog = dialog;
+
+        dialog.show();
+
+        playback.run();
+
+        append("PRESENTATION_FRAMES=" +
+            sequence.frames.length);
+
+        append("PRESENTATION_WIDTH=" +
+            sequence.width);
+
+        append("PRESENTATION_HEIGHT=" +
+            sequence.height);
+
+        append("PRESENTATION_TRANSPORT=VERIFIED");
+        append("PRESENTATION_BITMAP=CREATED");
+        append("PRESENTATION_WINDOW=OPEN");
+    }
+
+    private void presentCommand(String command) {
+
+        if (command.equals("present")) {
+
+            append("present WIDTH HEIGHT START STEP COUNT [CAMERA]");
+            append("present selftest");
+
+            return;
+        }
+
+        if (command.equals("present selftest")) {
+
+            append("PRESENTATION_RGBA_ARGB=" +
+                (presentationSelftest()
+                    ? "PASS" : "FAIL"));
+
+            return;
+        }
+
+        if (persistentCore != null || busy) {
+
+            append("PRESENTATION_RUNTIME_BUSY");
+
+            return;
+        }
+
+        String[] parts =
+            command.trim().split("\\s+");
+
+        if (parts.length != 6 &&
+            parts.length != 13 &&
+            parts.length != 14)
+        {
+            append("PRESENTATION_INVALID_ARGUMENTS");
+            return;
+        }
+
+        final long interval;
+
+        try {
+
+            int width = Integer.parseInt(parts[1]);
+            int height = Integer.parseInt(parts[2]);
+
+            double start = Double.parseDouble(parts[3]);
+            double step = Double.parseDouble(parts[4]);
+
+            int count = Integer.parseInt(parts[5]);
+
+            if (width < 1 || width > 128 ||
+                height < 1 || height > 128 ||
+                count < 1 || count > 64 ||
+                !Double.isFinite(start) ||
+                !Double.isFinite(step))
+                throw new IllegalArgumentException();
+
+            for (int i = 1; i < parts.length; i++) {
+
+                if (!parts[i].matches(
+                    "[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?"))
+                    throw new IllegalArgumentException();
+
+                if (!Double.isFinite(
+                        Double.parseDouble(parts[i])))
+                    throw new IllegalArgumentException();
+            }
+
+            interval = step == 0 ? 100 :
+                Math.max(16, Math.min(10000,
+                    Math.round(Math.abs(step) * 1000)));
+
+        } catch (Exception ex) {
+
+            append("PRESENTATION_INVALID_ARGUMENTS");
+
+            return;
+        }
+
+        if (!RuntimeProcess.acquire()) {
+
+            append("PRESENTATION_RUNTIME_BUSY");
+
+            return;
+        }
+
+        busy = true;
+
+        final String operation =
+            "present:" +
+            String.join(" ",
+                Arrays.copyOfRange(
+                    parts, 1, parts.length));
+
+        Thread worker = new Thread(() -> {
+
+            PresentationFrames decoded = null;
+            String failure = null;
+
+            try {
+
+                decoded = parsePresentation(
+                    RuntimeProcess.execute(
+                        getApplicationContext(),
+                        operation));
+
+            } catch (Throwable ex) {
+
+                failure = ex.toString();
+
+            } finally {
+
+                RuntimeProcess.release();
+            }
+
+            final PresentationFrames result = decoded;
+            final String error = failure;
+
+            runOnUiThread(() -> {
+
+                busy = false;
+
+                if (isDestroyed() ||
+                    isFinishing() ||
+                    !VisionService.activityVisible)
+                    return;
+
+                if (error != null) {
+
+                    append("PRESENTATION_ERROR=" + error);
+
+                    return;
+                }
+
+                try {
+
+                    showPresentation(result, interval);
+
+                } catch (Exception ex) {
+
+                    closePresentation();
+
+                    append("PRESENTATION_ERROR=" + ex);
+                }
+            });
+
+        }, "EVIX-presentation");
+
+        try {
+
+            worker.start();
+
+        } catch (RuntimeException ex) {
+
+            busy = false;
+
+            RuntimeProcess.release();
+
+            append("PRESENTATION_ERROR=" + ex);
+        }
+    }
     private void executeInput() {
         String command = input.getText().toString().trim();
 
@@ -1225,6 +1769,36 @@ public final class MainActivity extends Activity {
 
         input.setText("");
         append("EVIX $ " + command);
+
+
+        if (command.equals("html")) {
+            append("html <filename.html>");
+            append("Import HTML and local dependencies first.");
+            return;
+        }
+
+        if (command.startsWith("html ")) {
+
+            try {
+
+                HtmlOverlay.open(
+                    this,
+                    command.substring(5).trim());
+
+                append("HTML_OVERLAY_OPENED");
+
+            } catch (Exception ex) {
+
+                append("HTML_ERROR=" +
+                    ex.getClass().getSimpleName() +
+                    ": " + ex.getMessage());
+            }
+
+            return;
+        }
+
+
+
 
         if (command.equals("import") ||
             command.startsWith("import ")) {
@@ -1394,6 +1968,14 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (command.equals("present") ||
+            command.startsWith("present ")) {
+
+            presentCommand(command);
+
+            return;
+        }
+
         if (routePersistentCore(command))
             return;
 
@@ -1465,6 +2047,9 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        if (routeApkInstaller(command))
+            return;
+
         if (command.startsWith("apk ")) {
 
             append("EV_APT_RUNTIME_NOT_CONNECTED");
@@ -1475,8 +2060,18 @@ public final class MainActivity extends Activity {
         switch (command) {
             case "help":
                 append("help version host verify storage");
+                append("present WIDTH HEIGHT START STEP COUNT [CAMERA]");
+                append("present selftest");
                 append("import | import list | import verify | import help");
+                append("export | export home | export knowledge | export help");
                 append("apk [status]");
+                append("apk permit");
+                append("apk preflight FILE");
+                append("apk permit request");
+                append("apk install FILE");
+                append("apk install-status");
+                append("apk sessions");
+                append("apk cancel ID");
                 append("selftest uname id pwd clear");
                 append("exit man [COMMAND]");
                 append("ev start|status|stop");
@@ -1491,8 +2086,8 @@ public final class MainActivity extends Activity {
 
             case "version":
                 append("EVIX.Android 0.2.28");
-                append("HOST_BUILD=007F7");
-                append("HOST_VERSION=0.2.28-host.7");
+                append("HOST_BUILD=007F9");
+                append("HOST_VERSION=0.2.28-host.9");
                 break;
 
             case "host":
@@ -1529,6 +2124,22 @@ public final class MainActivity extends Activity {
                 runTask(() -> systemCommand("pwd"));
                 break;
 
+            case "export":
+                SafExport.launch(this, "file");
+                break;
+
+            case "export home":
+                SafExport.launch(this, "home");
+                break;
+
+            case "export knowledge":
+                SafExport.launch(this, "knowledge");
+                break;
+
+            case "export help":
+                append(SafExport.help());
+                break;
+
             case "copy":
                 copyTerminal();
                 break;
@@ -1542,6 +2153,852 @@ public final class MainActivity extends Activity {
                 append("EVIX_RUNTIME_NOT_CONNECTED");
                 append("Type help.");
         }
+    }
+
+
+    private long apkVersion(
+        android.content.pm.PackageInfo info
+    ) {
+        if (Build.VERSION.SDK_INT >= 28)
+            return info.getLongVersionCode();
+
+        return Integer.toUnsignedLong(info.versionCode);
+    }
+
+    private java.util.TreeSet<String> apkCertificates(
+        android.content.pm.PackageInfo info
+    ) throws Exception {
+
+        android.content.pm.Signature[] signatures;
+
+        if (Build.VERSION.SDK_INT >= 28) {
+
+            if (info.signingInfo == null)
+                throw new IOException(
+                    "Signing information unavailable");
+
+            signatures =
+                info.signingInfo.getApkContentsSigners();
+
+        } else {
+            signatures = info.signatures;
+        }
+
+        if (signatures == null ||
+            signatures.length == 0)
+            throw new IOException(
+                "No signing certificates");
+
+        java.util.TreeSet<String> result =
+            new java.util.TreeSet<>();
+
+        for (android.content.pm.Signature signature :
+            signatures) {
+
+            byte[] digest =
+                MessageDigest.getInstance("SHA-256")
+                    .digest(signature.toByteArray());
+
+            StringBuilder hex = new StringBuilder();
+
+            for (byte value : digest) {
+                hex.append(
+                    Character.forDigit(
+                        (value & 255) >>> 4, 16));
+
+                hex.append(
+                    Character.forDigit(
+                        value & 15, 16));
+            }
+
+            result.add(hex.toString());
+        }
+
+        return result;
+    }
+
+    private String apkAndroidPreflight(
+        String relative
+    ) throws Exception {
+
+        if (relative.isEmpty() ||
+            new File(relative).isAbsolute())
+            throw new IOException(
+                "Use a relative HOME path");
+
+        File home = new File(
+            getFilesDir(), "home")
+                .getCanonicalFile();
+
+        File file = new File(
+            home, relative).getCanonicalFile();
+
+        if (!file.getPath().startsWith(
+                home.getPath() + File.separator))
+            throw new IOException(
+                "Path outside EVIX HOME");
+
+        if (!file.isFile() ||
+            !file.canRead() ||
+            file.length() <= 0)
+            throw new IOException(
+                "APK file unavailable");
+
+        android.content.pm.PackageManager pm =
+            getPackageManager();
+
+        int flags = Build.VERSION.SDK_INT >= 28
+            ? android.content.pm.PackageManager
+                .GET_SIGNING_CERTIFICATES
+            : android.content.pm.PackageManager
+                .GET_SIGNATURES;
+
+        android.content.pm.PackageInfo update =
+            pm.getPackageArchiveInfo(
+                file.getPath(), flags);
+
+        if (update == null ||
+            update.applicationInfo == null)
+            throw new IOException(
+                "Android rejected APK parsing");
+
+        android.content.pm.PackageInfo current =
+            pm.getPackageInfo(
+                getPackageName(), flags);
+
+        java.util.TreeSet<String> currentSigners =
+            apkCertificates(current);
+
+        java.util.TreeSet<String> updateSigners =
+            apkCertificates(update);
+
+        boolean samePackage =
+            getPackageName().equals(update.packageName);
+
+        boolean newer =
+            apkVersion(update) > apkVersion(current);
+
+        boolean sameSigners =
+            currentSigners.equals(updateSigners);
+
+        boolean sdkCompatible =
+            update.applicationInfo.minSdkVersion
+                <= Build.VERSION.SDK_INT;
+
+        boolean authorized =
+            pm.canRequestPackageInstalls();
+
+        StringBuilder report =
+            new StringBuilder();
+
+        report.append("APK_ANDROID_PARSE=PASS\n");
+
+        report.append("APK_BYTES=")
+            .append(file.length()).append('\n');
+
+        report.append("CURRENT_PACKAGE=")
+            .append(current.packageName).append('\n');
+
+        report.append("UPDATE_PACKAGE=")
+            .append(update.packageName).append('\n');
+
+        report.append("CURRENT_VERSION_CODE=")
+            .append(apkVersion(current)).append('\n');
+
+        report.append("UPDATE_VERSION_CODE=")
+            .append(apkVersion(update)).append('\n');
+
+        report.append("DEVICE_SDK=")
+            .append(Build.VERSION.SDK_INT).append('\n');
+
+        report.append("UPDATE_MIN_SDK=")
+            .append(update.applicationInfo.minSdkVersion)
+            .append('\n');
+
+        report.append("UPDATE_TARGET_SDK=")
+            .append(update.applicationInfo.targetSdkVersion)
+            .append('\n');
+
+        for (String signer : currentSigners)
+            report.append("CURRENT_SIGNER_SHA256=")
+                .append(signer).append('\n');
+
+        for (String signer : updateSigners)
+            report.append("UPDATE_SIGNER_SHA256=")
+                .append(signer).append('\n');
+
+        report.append("PACKAGE_IDENTITY=")
+            .append(samePackage ? "PASS" : "FAIL")
+            .append('\n');
+
+        report.append("VERSION_PROGRESSION=")
+            .append(newer ? "PASS" : "FAIL")
+            .append('\n');
+
+        report.append("EXACT_SIGNER_CONTINUITY=")
+            .append(sameSigners ? "PASS" : "FAIL")
+            .append('\n');
+
+        report.append("MINIMUM_SDK_COMPATIBILITY=")
+            .append(sdkCompatible ? "PASS" : "FAIL")
+            .append('\n');
+
+        report.append("INSTALLATION_AUTHORIZATION=")
+            .append(authorized ? "GRANTED" : "DENIED")
+            .append('\n');
+
+        boolean passed =
+            samePackage &&
+            newer &&
+            sameSigners &&
+            sdkCompatible;
+
+        report.append("APK_ANDROID_PREFLIGHT=")
+            .append(passed ? "PASS" : "FAIL")
+            .append('\n');
+
+        report.append("INSTALL_SESSION=NOT_CREATED\n");
+
+        report.append("INSTALLATION=NOT_ATTEMPTED\n");
+
+        return report.toString();
+    }
+
+
+    private static final String APK_RESULT_ACTION =
+        "org.evix.android.APK_INSTALL_RESULT";
+
+    private static final String APK_SESSION_KEY =
+        "apk_session";
+
+    private static final String APK_STATE_KEY =
+        "apk_state";
+
+    private static final String APK_MESSAGE_KEY =
+        "apk_message";
+
+    private static final String APK_STATUS_KEY =
+        "apk_status_code";
+
+    private static final String APK_OTHER_KEY =
+        "apk_other_package";
+
+    private static android.content.SharedPreferences
+        apkPreferences(Context context) {
+
+        return context.getSharedPreferences(
+            "MainActivity", Context.MODE_PRIVATE);
+    }
+
+    private static void saveApkState(
+        Context context,
+        int session,
+        String state,
+        int status,
+        String message,
+        String other
+    ) {
+
+        boolean saved = apkPreferences(context)
+            .edit()
+            .putInt(APK_SESSION_KEY, session)
+            .putString(APK_STATE_KEY, state)
+            .putInt(APK_STATUS_KEY, status)
+            .putString(APK_MESSAGE_KEY,
+                message == null ? "" : message)
+            .putString(APK_OTHER_KEY,
+                other == null ? "" : other)
+            .commit();
+
+        if (!saved)
+            throw new IllegalStateException(
+                "Cannot persist installation state");
+    }
+
+    public static final class ApkResult
+        extends android.content.BroadcastReceiver {
+
+        @Override
+        public void onReceive(
+            Context context,
+            android.content.Intent intent
+        ) {
+
+            if (!APK_RESULT_ACTION.equals(
+                    intent.getAction()))
+                return;
+
+            android.content.SharedPreferences prefs =
+                apkPreferences(context);
+
+            int expected = prefs.getInt(
+                APK_SESSION_KEY, -1);
+
+            int session = intent.getIntExtra(
+                android.content.pm.PackageInstaller
+                    .EXTRA_SESSION_ID, -1);
+
+            if (session < 0 || session != expected)
+                return;
+
+            int status = intent.getIntExtra(
+                android.content.pm.PackageInstaller
+                    .EXTRA_STATUS, Integer.MIN_VALUE);
+
+            if (status == Integer.MIN_VALUE)
+                return;
+
+            String message = intent.getStringExtra(
+                android.content.pm.PackageInstaller
+                    .EXTRA_STATUS_MESSAGE);
+
+            String other = intent.getStringExtra(
+                android.content.pm.PackageInstaller
+                    .EXTRA_OTHER_PACKAGE_NAME);
+
+            if (status ==
+                android.content.pm.PackageInstaller
+                    .STATUS_PENDING_USER_ACTION) {
+
+                saveApkState(
+                    context, session,
+                    "USER_ACTION_REQUIRED",
+                    status, message, other);
+
+                android.content.Intent confirmation =
+                    intent.getParcelableExtra(
+                        android.content.Intent.EXTRA_INTENT);
+
+                if (confirmation != null) {
+
+                    try {
+                        confirmation.addFlags(
+                            android.content.Intent
+                                .FLAG_ACTIVITY_NEW_TASK);
+
+                        context.startActivity(
+                            confirmation);
+
+                    } catch (Exception ex) {
+
+                        saveApkState(
+                            context, session,
+                            "CONFIRMATION_LAUNCH_FAILED",
+                            status, ex.toString(), other);
+                    }
+                }
+
+                return;
+            }
+
+            saveApkState(
+                context,
+                session,
+                status ==
+                    android.content.pm.PackageInstaller
+                        .STATUS_SUCCESS
+                    ? "SUCCESS" : "FAILURE",
+                status,
+                message,
+                other);
+        }
+    }
+
+    private String apkInstallationStatus() {
+
+        android.content.SharedPreferences prefs =
+            apkPreferences(this);
+
+        int session = prefs.getInt(
+            APK_SESSION_KEY, -1);
+
+        StringBuilder report =
+            new StringBuilder();
+
+        report.append("INSTALL_SESSION_ID=")
+            .append(session).append('\n');
+
+        report.append("INSTALL_STATE=")
+            .append(prefs.getString(
+                APK_STATE_KEY, "NONE"))
+            .append('\n');
+
+        report.append("INSTALL_STATUS_CODE=")
+            .append(prefs.getInt(
+                APK_STATUS_KEY, Integer.MIN_VALUE))
+            .append('\n');
+
+        report.append("INSTALL_STATUS_MESSAGE=")
+            .append(prefs.getString(
+                APK_MESSAGE_KEY, ""))
+            .append('\n');
+
+        report.append("INSTALL_OTHER_PACKAGE=")
+            .append(prefs.getString(
+                APK_OTHER_KEY, ""))
+            .append('\n');
+
+        if (session >= 0) {
+
+            android.content.pm.PackageInstaller
+                .SessionInfo info =
+                getPackageManager()
+                    .getPackageInstaller()
+                    .getSessionInfo(session);
+
+            report.append("INSTALL_SESSION_PRESENT=")
+                .append(info != null ? "YES" : "NO")
+                .append('\n');
+
+            if (info != null) {
+
+                report.append("INSTALL_SESSION_ACTIVE=")
+                    .append(info.isActive())
+                    .append('\n');
+
+                if (Build.VERSION.SDK_INT >= 31) {
+
+                    report.append("INSTALL_SESSION_COMMITTED=")
+                        .append(info.isCommitted())
+                        .append('\n');
+
+                    report.append("INSTALL_SESSION_SEALED=")
+                        .append(info.isSealed())
+                        .append('\n');
+                }
+
+                report.append("INSTALL_PROGRESS=")
+                    .append(info.getProgress())
+                    .append('\n');
+            }
+        }
+
+        return report.toString();
+    }
+
+    private String apkInstall(String relative)
+        throws Exception {
+
+        if (!getPackageManager()
+                .canRequestPackageInstalls())
+            throw new IOException(
+                "Installation permission required");
+
+        if (relative.isEmpty() ||
+            new File(relative).isAbsolute())
+            throw new IOException(
+                "Use a relative HOME path");
+
+        File home = new File(
+            getFilesDir(), "home")
+                .getCanonicalFile();
+
+        File source = new File(
+            home, relative).getCanonicalFile();
+
+        if (!source.getPath().startsWith(
+                home.getPath() + File.separator))
+            throw new IOException(
+                "Path outside EVIX HOME");
+
+        if (!source.isFile() ||
+            source.length() <= 0 ||
+            source.length() > 1073741824L)
+            throw new IOException(
+                "Invalid APK source size");
+
+        android.content.pm.PackageInstaller installer =
+            getPackageManager().getPackageInstaller();
+
+        if (!installer.getMySessions().isEmpty())
+            throw new IOException(
+                "Existing installation session: " +
+                "inspect apk install-status");
+
+        File snapshot = File.createTempFile(
+            "evapt-", ".apk", getCacheDir());
+
+        int id = -1;
+        boolean committed = false;
+
+        try {
+
+            long copied = 0;
+
+            try (
+                FileInputStream in =
+                    new FileInputStream(source);
+
+                FileOutputStream out =
+                    new FileOutputStream(snapshot)
+            ) {
+
+                byte[] buffer = new byte[65536];
+
+                int n;
+
+                while ((n = in.read(buffer)) != -1) {
+
+                    copied += n;
+
+                    if (copied > 1073741824L)
+                        throw new IOException(
+                            "APK size limit exceeded");
+
+                    out.write(buffer, 0, n);
+                }
+
+                out.getFD().sync();
+            }
+
+            if (copied == 0)
+                throw new IOException("Empty APK");
+
+            android.content.pm.PackageManager pm =
+                getPackageManager();
+
+            int flags = Build.VERSION.SDK_INT >= 28
+                ? android.content.pm.PackageManager
+                    .GET_SIGNING_CERTIFICATES
+                : android.content.pm.PackageManager
+                    .GET_SIGNATURES;
+
+            android.content.pm.PackageInfo update =
+                pm.getPackageArchiveInfo(
+                    snapshot.getPath(), flags);
+
+            android.content.pm.PackageInfo current =
+                pm.getPackageInfo(
+                    getPackageName(), flags);
+
+            if (update == null ||
+                update.applicationInfo == null ||
+                !getPackageName().equals(
+                    update.packageName) ||
+                apkVersion(update) <=
+                    apkVersion(current) ||
+                !apkCertificates(current).equals(
+                    apkCertificates(update)) ||
+                update.applicationInfo.minSdkVersion >
+                    Build.VERSION.SDK_INT)
+                throw new IOException(
+                    "APK update preflight rejected");
+
+            android.content.pm.PackageInstaller
+                .SessionParams params =
+                new android.content.pm.PackageInstaller
+                    .SessionParams(
+                        android.content.pm.PackageInstaller
+                            .SessionParams.MODE_FULL_INSTALL);
+
+            params.setAppPackageName(
+                getPackageName());
+
+            params.setSize(copied);
+
+            if (Build.VERSION.SDK_INT >= 31)
+                params.setRequireUserAction(
+                    android.content.pm.PackageInstaller
+                        .SessionParams.USER_ACTION_REQUIRED);
+
+            id = installer.createSession(params);
+
+            saveApkState(
+                this, id, "WRITING",
+                Integer.MIN_VALUE, "", "");
+
+            try (
+                android.content.pm.PackageInstaller
+                    .Session session =
+                    installer.openSession(id)
+            ) {
+
+                try (
+                    FileInputStream in =
+                        new FileInputStream(snapshot);
+
+                    OutputStream out =
+                        session.openWrite(
+                            "base.apk", 0, copied)
+                ) {
+
+                    byte[] buffer = new byte[65536];
+
+                    int n;
+
+                    while ((n = in.read(buffer)) != -1)
+                        out.write(buffer, 0, n);
+
+                    session.fsync(out);
+                }
+
+                android.content.Intent result =
+                    new android.content.Intent(
+                        this, ApkResult.class);
+
+                result.setAction(APK_RESULT_ACTION);
+
+                int pendingFlags =
+                    android.app.PendingIntent
+                        .FLAG_UPDATE_CURRENT;
+
+                if (Build.VERSION.SDK_INT >= 31)
+                    pendingFlags |=
+                        android.app.PendingIntent
+                            .FLAG_MUTABLE;
+
+                android.app.PendingIntent pending =
+                    android.app.PendingIntent
+                        .getBroadcast(
+                            this, id,
+                            result, pendingFlags);
+
+                saveApkState(
+                    this, id, "COMMIT_REQUESTED",
+                    Integer.MIN_VALUE, "", "");
+
+                session.commit(
+                    pending.getIntentSender());
+
+                committed = true;
+            }
+
+            return
+                "INSTALL_SESSION_ID=" + id + "\n" +
+                "INSTALL_SESSION_COMMITTED=YES\n" +
+                "INSTALL_RESULT=PENDING\n" +
+                "Use apk install-status.";
+
+        } catch (Exception ex) {
+
+            if (id >= 0 && !committed) {
+
+                try {
+                    installer.abandonSession(id);
+
+                    saveApkState(
+                        this, id, "ABANDONED",
+                        Integer.MIN_VALUE,
+                        ex.toString(), "");
+
+                } catch (Exception recovery) {
+                    ex.addSuppressed(recovery);
+                }
+            }
+
+            throw ex;
+
+        } finally {
+            snapshot.delete();
+        }
+    }
+
+
+    private String apkSessions() {
+
+        android.content.pm.PackageInstaller installer =
+            getPackageManager().getPackageInstaller();
+
+        java.util.List<
+            android.content.pm.PackageInstaller.SessionInfo
+        > sessions = installer.getMySessions();
+
+        StringBuilder report =
+            new StringBuilder();
+
+        for (android.content.pm.PackageInstaller
+                .SessionInfo info : sessions) {
+
+            report.append("SESSION_ID=")
+                .append(info.getSessionId())
+                .append('\n');
+
+            report.append("SESSION_PACKAGE=")
+                .append(info.getAppPackageName())
+                .append('\n');
+
+            report.append("SESSION_ACTIVE=")
+                .append(info.isActive())
+                .append('\n');
+
+            report.append("SESSION_PROGRESS=")
+                .append(info.getProgress())
+                .append('\n');
+
+            if (Build.VERSION.SDK_INT >= 31) {
+
+                report.append("SESSION_COMMITTED=")
+                    .append(info.isCommitted())
+                    .append('\n');
+
+                report.append("SESSION_SEALED=")
+                    .append(info.isSealed())
+                    .append('\n');
+            }
+
+            report.append('\n');
+        }
+
+        report.append("INSTALL_SESSIONS=")
+            .append(sessions.size())
+            .append('\n');
+
+        return report.toString();
+    }
+
+    private String apkCancelSession(String argument)
+        throws Exception {
+
+        int id = Integer.parseInt(argument);
+
+        if (id < 0)
+            throw new IOException(
+                "Invalid session identifier");
+
+        android.content.pm.PackageInstaller installer =
+            getPackageManager().getPackageInstaller();
+
+        android.content.pm.PackageInstaller.SessionInfo
+            selected = null;
+
+        for (android.content.pm.PackageInstaller
+                .SessionInfo info :
+                    installer.getMySessions()) {
+
+            if (info.getSessionId() == id) {
+                selected = info;
+                break;
+            }
+        }
+
+        if (selected == null)
+            throw new IOException(
+                "Owned installation session not found");
+
+        if (selected.isActive())
+            throw new IOException(
+                "Cannot cancel an active session");
+
+        if (Build.VERSION.SDK_INT < 31)
+            throw new IOException(
+                "Safe cancellation requires API 31");
+
+        if (selected.isCommitted() ||
+            selected.isSealed())
+            throw new IOException(
+                "Committed or sealed session");
+
+        installer.abandonSession(id);
+
+        return
+            "INSTALL_SESSION_ID=" + id + "\n" +
+            "SESSION_ABANDON_REQUEST=PASS\n" +
+            "INSTALLED_APPLICATION_REMOVAL=NOT_REQUESTED\n" +
+            "Use apk sessions and apk install-status.";
+    }
+
+    private boolean routeApkInstaller(
+        String command
+    ) {
+
+        if (command.equals("apk sessions")) {
+
+            append(apkSessions());
+            return true;
+        }
+
+        if (command.startsWith("apk cancel ")) {
+
+            if (persistentCore != null || busy) {
+
+                append("APK_INSTALLER_BUSY");
+                return true;
+            }
+
+            final String argument =
+                command.substring(
+                    "apk cancel ".length()).trim();
+
+            runTask(() ->
+                apkCancelSession(argument));
+
+            return true;
+        }
+
+        if (command.equals("apk install-status")) {
+
+            append(apkInstallationStatus());
+            return true;
+        }
+
+        if (command.equals("apk permit request")) {
+
+            try {
+
+                android.content.Intent settings =
+                    new android.content.Intent(
+                        android.provider.Settings
+                            .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse(
+                            "package:" + getPackageName()));
+
+                startActivity(settings);
+
+            } catch (Exception ex) {
+                append("APK_PERMISSION_ERROR=" + ex);
+            }
+
+            return true;
+        }
+
+        if (command.startsWith("apk install ")) {
+
+            if (persistentCore != null || busy) {
+
+                append("APK_INSTALLER_BUSY");
+                return true;
+            }
+
+            final String relative =
+                command.substring(
+                    "apk install ".length()).trim();
+
+            runTask(() -> apkInstall(relative));
+
+            return true;
+        }
+
+        if (command.equals("apk permit")) {
+
+            append("INSTALLATION_AUTHORIZATION=" +
+                (getPackageManager()
+                    .canRequestPackageInstalls()
+                    ? "GRANTED" : "DENIED"));
+
+            append("INSTALLATION=NOT_ATTEMPTED");
+
+            return true;
+        }
+
+        if (command.startsWith("apk preflight ")) {
+
+            if (persistentCore != null || busy) {
+
+                append("APK_PREFLIGHT_BUSY");
+                return true;
+            }
+
+            final String relative =
+                command.substring(
+                    "apk preflight ".length()).trim();
+
+            runTask(() ->
+                apkAndroidPreflight(relative));
+
+            return true;
+        }
+
+        return false;
     }
 
     private void routeSafImport(String command) {
@@ -1784,10 +3241,10 @@ public final class MainActivity extends Activity {
         String nativeHash = digest(nativeCode);
 
         boolean valid =
-            core.length == 219136 &&
+            core.length == 283648 &&
             nativeCode.length == 18328 &&
             coreHash.equals(
-                "e4f66792088257be03eb44c9e0637adedf01d995a5d7ff73564ecace208e6940") &&
+                "2107f37627048b94544a7232afa8260780716c7aaf6ad9ee161df53bdb4bcda7") &&
             nativeHash.equals(
                 "ebe3c6997fbd43b71b1633a9e9c35f01d64d7b04534d769c07f7a64080944c87");
 
@@ -2328,6 +3785,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+
+        closePresentation();
 
         if (persistentCore != null)
             persistentCore.stop();

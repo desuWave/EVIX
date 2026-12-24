@@ -29,7 +29,9 @@ javac -encoding UTF-8 \
     android/CameraService.java \
     android/RuntimeProcess.java \
     android/ClipboardBridge.java \
-    android/SafImport.java
+    android/SafImport.java \
+    android/HtmlOverlay.java \
+    android/SafExport.java
 
 echo "JAVA_HOST_COMPILE=PASS"
 
@@ -171,7 +173,7 @@ echo "=== SIGN APK ==="
 
 mkdir -p bin/android
 
-apk="$PWD/bin/android/EVIX.Android-0.2.28-host.7.apk"
+apk="$PWD/bin/android/EVIX.Android-0.2.28-host.9.apk"
 
 apksigner sign \
     --ks "$key" \
@@ -220,8 +222,8 @@ cat "$work/manifest-tree.log"
 
 for marker in \
     'APK_PACKAGE=org.evix.android' \
-    'android:versionCode=34' \
-    'android:versionName=0.2.28-host.7' \
+    'android:versionCode=39' \
+    'android:versionName=0.2.28-host.9' \
     'android:targetSdkVersion=36' \
     'android:configChanges=0x000004a0' \
     'android:windowSoftInputMode=0x00000010' \

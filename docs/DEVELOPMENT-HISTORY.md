@@ -86,3 +86,9 @@ practically verified development results.
 
 Planned participation is distinguished from completed
 and independently evidenced contributions.
+
+## Qualified milestone 007F9 — December 2026
+
+EVS and Interspace development lines were reconciled. The merged core passed 49 comparative tests. Reconstructed Android host instructions and normalized disassembly matched the reference before core integrity constants were updated. The APK preserved 55 components and remained 9,320,736 bytes.
+
+System installation at unchanged versionCode 39 preserved application UID and package environment. All 15 packages and four runtime extensions passed integrity verification. EVS normal execution, failure handling and syntax prevalidation passed. IO-989 accepted the candidate within the recorded scope. Independent EV.Axml R2 functional qualification remains pending.

@@ -2,92 +2,88 @@
 
 **Micro System — Compact Extensible Computing Environment**
 
-EVIX is an Android-oriented computational environment
-designed around compactness, extensibility and practical
-execution independence.
+EVIX is an Android-oriented computational environment designed for compactness, extensibility and practical execution independence. It provides infrastructure for human users and is intended to support future autonomous AI systems, including Eva Neuro (EVI).
 
-The project is being developed as an independent computing
-environment for human users and future autonomous AI systems,
-including Eva Neuro (EVI).
+## Current qualified baseline
 
-## Current development state
-
-EVIX.Android 0.2.28-host.7
-
-Qualified development milestone: 007F8.
+EVIX.Android 0.2.28-host.9 — Host 007F9.
 
 | Metric | Value |
 |---|---:|
-| Managed core | 219136 bytes |
-| Native CLR host | 18432 bytes |
-| GNU process supervisor | 18328 bytes |
-| Combined execution components | 255896 bytes |
-| Android APK | 9275680 bytes |
+| Android versionCode | 39 |
+| APK | 9,320,736 bytes |
+| Managed core | 283,648 bytes |
+| Native CLR host | 18,432 bytes |
+| GNU process supervisor | 18,328 bytes |
+| Combined execution components | 320,408 bytes |
 | Base managed runtime | 39 assemblies |
-| Optional runtime extensions | 4 |
-| Verified installed packages | 11 |
-| Automated qualification checks | 229 |
+| Registered runtime extensions | 4 |
+| Verified installed packages | 15 |
+| Minimum / target Android API | 26 / 36 |
+| Qualified ABI | arm64-v8a |
 
-The combined execution component size excludes the managed
-runtime, Android Java host and APK resources.
+Combined execution components exclude the runtime, Java host and APK resources. EVS integration added 2,560 bytes to the managed core without increasing the final APK size.
 
-## Architecture
+## Functionality
 
-- C# managed command interpreter.
-- Native CoreCLR hosting.
-- GNU GCC native execution components.
-- EPKG application and component packages.
-- Zero-copy runtime extension activation.
-- Atomic runtime profile transactions.
-- Component leases and protected package removal.
-- Persistent and one-shot Android Core sessions.
-- Terminal sessions and process supervision.
-- Android Storage Access Framework integration.
-- Independent APK and binary resource tooling.
+- C# command interpreter, pipelines, native CoreCLR hosting, persistent and one-shot sessions.
+- GNU process supervision and terminal sessions.
+- EPKG packages, zero-copy runtime extensions, atomic profiles and component leases.
+- Android SAF import and export, local HTML overlays and APK management.
+- EVS v1 script verification and execution.
+- Persistent Interspace hierarchy, geometry, transforms, materials, textures, temporal evaluation and software rendering.
+- Android frame presentation and independent binary manifest/resource tooling without AAPT2.
 
-## Micro System
+## Quick start
 
-The project aims to minimize unnecessary code, dependencies,
-build artifacts and infrastructure while retaining practically
-required functionality.
+In the Android host:
 
-Compactness is evaluated through measurable implementation
-results rather than source-code size alone.
+    core help
+    core epkg list
+    core space list
+    present selftest
 
-## Development roadmap
+Import a UTF-8 EVS file using the host import command. Example contents:
 
-- F8: Qualified runtime infrastructure.
-- F9: Migration of selected Termux resources and tools.
-- F10: Independent development environment.
+    echo EVIX_BEGIN
+    version
+    epkg list
+    runtime verify-extensions
+    space list
+    @finally
+    echo EVIX_COMPLETE
 
-EVIX does not yet provide a complete replacement for Termux.
+Then execute:
+
+    core script verify imports/example.evs
+    core script run imports/example.evs
+
+EVS stops the body on failure and attempts all finalization commands during ordinary managed execution. Forced termination is not covered.
+
+## Qualification and roadmap
+
+The EVS-integrated 007F9 passed 49 comparative core tests, preserved 55 APK components and was deployed on Android with its existing application UID. All 15 packages and four extensions passed integrity verification. EVS normal execution, failure semantics and syntax prevalidation passed.
+
+F9 migration is active; independent EV.Axml R2 functional qualification is next. F10 is a development scope, not a new Android host. EVIX is not yet a complete replacement for Termux.
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
-- [Micro System](docs/MICRO-SYSTEM.md)
+- [Micro System and IO-989](docs/MICRO-SYSTEM.md)
 - [Qualification](docs/QUALIFICATION.md)
+- [007F9 qualification record](android/tools/EVIX.Android.007F9.qualification.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Development history](docs/DEVELOPMENT-HISTORY.md)
 - [Security](SECURITY.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-## Development contributors
-
-EVIX is developed through sustained human-AI collaboration.
+## Contributors
 
 - **Once N (Once)** — Project Founder & Development Coordinator.
-- **Janna (chan989/jnhen)** — AI Development Collaborator,
-  based on ChatGPT by OpenAI.
+- **Janna (chan989/jnhen)** — AI Development Collaborator, based on ChatGPT by OpenAI.
 
-The project explicitly acknowledges human-directed development,
-AI-generated source code and practical qualification.
-
-- [Contributors](CONTRIBUTORS.md)
-- [Development history](docs/DEVELOPMENT-HISTORY.md)
+The project acknowledges human-directed development, AI-generated source code and practical qualification. See [Contributors](CONTRIBUTORS.md).
 
 ## License
 
-EVIX-owned source code is licensed under the [MIT License](LICENSE).
-
-Third-party components retain their original licenses,
-copyright notices and applicable distribution conditions.
+EVIX-owned source code is licensed under the [MIT License](LICENSE). Third-party components retain their original licenses, copyright notices and applicable distribution conditions.

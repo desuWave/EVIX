@@ -68,7 +68,7 @@ static int is_dll(const char *name)
         strcmp(name + length - 4, ".dll") == 0;
 }
 
-#define EXTENSION_LIMIT 4
+#define EXTENSION_LIMIT 5
 
 static const struct
 {
@@ -91,6 +91,11 @@ extension_catalog[] = {
     {
         "System.IO.MemoryMappedFiles.dll",
         39936
+    }
+    ,
+    {
+        "System.IO.Compression.Brotli.dll",
+        30720
     }
 };
 

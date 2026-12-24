@@ -80,3 +80,7 @@ Third-party components retain their original licenses
 and applicable copyright notices.
 
 See LICENSE and THIRD-PARTY-NOTICES.md.
+
+## 007F9 integration
+
+Once coordinated integration, ran build and device qualification procedures, supplied evidence and directed publication. Janna contributed engineering code, reconciliation procedures, analysis and documentation. No autonomous source-code authorship by Eva Neuro is claimed for this milestone.

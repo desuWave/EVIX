@@ -198,7 +198,7 @@ final class RuntimeProcess {
         return runtime;
     }
 
-    private static String readOutput(File file)
+    private static String readOutput(File file, int limit)
         throws Exception {
 
         ByteArrayOutputStream output =
@@ -209,7 +209,7 @@ final class RuntimeProcess {
 
             byte[] buffer = new byte[4096];
 
-            int remaining = OUTPUT_LIMIT;
+            int remaining = limit;
 
             while (remaining > 0) {
 
@@ -229,7 +229,7 @@ final class RuntimeProcess {
             output.toByteArray(),
             StandardCharsets.UTF_8);
 
-        if (file.length() > OUTPUT_LIMIT)
+        if (file.length() > limit)
             result += "\nOUTPUT_TRUNCATED=YES\n";
 
         return result;
@@ -329,6 +329,16 @@ final class RuntimeProcess {
         Context context,
         String operation
     ) throws Exception {
+
+        boolean presentation =
+            operation.startsWith("present:");
+
+        if (presentation)
+            operation = "core:space stream " +
+                operation.substring(8);
+
+        final int outputLimit =
+            presentation ? 6291456 : OUTPUT_LIMIT;
 
         boolean coreMode =
             operation.startsWith("core:");
@@ -468,13 +478,13 @@ final class RuntimeProcess {
                     3, TimeUnit.SECONDS);
 
                 return "RUNTIME_TIMEOUT=YES\n" +
-                    readOutput(report) +
+                    readOutput(report, outputLimit) +
                     (coreMode ?
                         "\nCORE_HOST_EXECUTION=FAIL" :
                         "\nEV_APT_MANAGED_EXECUTION=FAIL");
             }
 
-            String result = readOutput(report);
+            String result = readOutput(report, outputLimit);
 
             int code = process.exitValue();
 

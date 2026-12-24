@@ -1,3 +1,29 @@
+# Current EVIX qualification — 007F9
+
+Host 0.2.28-host.9, versionCode 39. IO-989 accepted within the recorded scope.
+
+| Check | Result |
+|---|---|
+| Comparative core tests | 49/49 |
+| Reconstructed host instruction records | 11,403/11,403 |
+| Preserved APK components | 55/55 |
+| Installed packages | 15/15 |
+| Runtime extensions | 4/4 |
+| Imported files | 22/22 |
+| Android deployment | PASS |
+| EVS normal execution, body and cleanup failure, syntax prevalidation | PASS |
+| Presentation RGBA/ARGB self-test | PASS |
+
+APK SHA-256: 6018bf3a6f190a0daf8cafed2748c746d08b79c84a7b3990fe7a40943d18f11f
+
+Core SHA-256: 2107f37627048b94544a7232afa8260780716c7aaf6ad9ee161df53bdb4bcda7
+
+See [007F9 qualification](../android/tools/EVIX.Android.007F9.qualification.md). Host instruction equivalence was checked before updating embedded core verification constants. Historical Java formatting was not reproduced exactly. Forced termination, full restoration and arbitrary workloads remain unqualified. EV.Axml R2 functional qualification is pending. Raw logs remain private.
+
+---
+
+## Historical 007F8 record
+
 # EVIX qualification
 
 ## Qualified milestone

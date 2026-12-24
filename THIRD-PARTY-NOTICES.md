@@ -108,3 +108,7 @@ toolchain licensing references.
 
 Their inclusion does not imply that the complete GCC
 or Android NDK distributions are embedded in EVIX.
+
+## 007F9 EVS integration
+
+All 39 managed runtime assemblies and nine packaged native libraries were preserved byte-for-byte relative to the preceding 007F9 APK. No native component was rebuilt and no new third-party runtime dependency was introduced by this integration. Existing notices remain applicable. Source publication and binary distribution are separate licensing considerations; this does not establish a complete binary redistribution audit.

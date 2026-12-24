@@ -5,3 +5,15 @@ test/*
 !test/scenario.evix
 !test/process.evix
 !test/pipeline.sh
+
+# Private development and recovery artifacts
+*.bak
+*.tar.gz
+*.tar.gz.zip
+*.p12
+*.jks
+*.keystore
+*.pem
+*.key
+.env
+.env.*

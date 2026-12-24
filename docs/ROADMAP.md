@@ -2,38 +2,31 @@
 
 ## F8 — Runtime infrastructure
 
-Status: qualified production milestone.
-
-- Extended managed runtime execution.
-- Atomic runtime profiles.
-- Component leases.
-- Protected package removal.
-- Concurrent runtime transactions.
-- Persistent Android Core sessions.
+Qualified historical milestone: extended runtime, atomic profiles, component leases, protected removal, concurrent transactions and persistent sessions.
 
 ## F9 — Termux migration
 
-Status: planned.
+Active. Host 007F9, 0.2.28-host.9.
 
-- Inventory existing development resources.
-- Classify application and tool dependencies.
-- Define transferable package formats.
-- Migrate selected programs and resources.
-- Qualify migrated components inside EVIX.
-- Reduce reliance on Termux incrementally.
+| Stage | Status |
+|---|---|
+| F9-A inventory | Qualified |
+| F9-B classification | Qualified |
+| F9-C1 file transport | Qualified |
+| F9-C2 structured transport | Qualified |
+| F9-C3 component source transport | Qualified |
+| F9-D0 reconciliation | Qualified |
+| F9-D1/D2 compiler preparation | Qualified |
+| F9-D3 independent C# compilation | Qualified |
+| F9-D4-R1 EV.Axml and APK fixtures | Qualified |
+| F9-D4-R2 reconciled EV.Axml | Functional qualification pending |
+| F9-E real project migration | Pending |
+| F9-F independent qualification | Pending |
 
-Existing resources must remain available until their
-replacement or migration has been practically qualified.
+Existing resources remain available until replacements are qualified. EVS and Interspace integration is accepted within its tested scope. Next: qualify the independently compiled EV.Axml R2, package it inside EVIX and continue migration.
 
 ## F10 — Independent development environment
 
-Status: planned.
+Future objectives: independent source workflows, compilers, build tools, package distribution and infrastructure for autonomous AI systems.
 
-- Independent source-code workflows.
-- Qualified compiler and build tools.
-- Package creation and distribution.
-- Application development inside EVIX.
-- Computational infrastructure for autonomous AI systems.
-
-These are development objectives rather than claims
-of currently implemented functionality.
+F10 denotes development scope, not authorization for a replacement Android host. Host 007F9 remains the authorized baseline. Full Termux independence and autonomous development are not yet established.

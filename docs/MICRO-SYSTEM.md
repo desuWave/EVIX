@@ -20,3 +20,16 @@ Practical functionality, correctness and maintainability
 remain essential evaluation criteria.
 
 EVIX currently uses one tracked C# project file.
+
+## IO-989
+
+Preserve a qualified reference, isolate a candidate, measure practical improvements and regression behavior, reject demonstrated regressions and accept within the verified scope. Retain backups until sufficient qualification.
+
+| Component | Prior 007F9 | Accepted 007F9 |
+|---|---:|---:|
+| Managed core | 281,088 B | 283,648 B |
+| Native CLR host | 18,432 B | 18,432 B |
+| Native PTY | 18,328 B | 18,328 B |
+| APK | 9,320,736 B | 9,320,736 B |
+
+EVS adds qualified functionality with zero final APK growth. This does not imply arbitrary future features will have zero size cost.
