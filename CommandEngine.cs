@@ -4316,6 +4316,38 @@ internal static class CommandEngine
 
     private static int CompareBatches(string[] args, TextWriter output)
     {
+        if (args.Length == 4 && args[1] == "response")
+        {
+            using var stream = File.OpenRead(args[3]);
+            if (stream.Length > 16 * 1024 * 1024)
+                throw new ArgumentException("RESPONSE_SIZE_LIMIT");
+            using var document = System.Text.Json.JsonDocument.Parse(stream);
+            var root = document.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+                throw new ArgumentException("RESPONSE_OBJECT_REQUIRED");
+            var fields = root.EnumerateObject().ToArray();
+            if (fields.Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != fields.Length)
+                throw new ArgumentException("RESPONSE_DUPLICATE_FIELD");
+            foreach (string name in new[] { "MessageId", "Status", "Action" })
+                if (!root.TryGetProperty(name, out var value) ||
+                    value.ValueKind != System.Text.Json.JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(value.GetString()))
+                    throw new ArgumentException("RESPONSE_STRING_REQUIRED: " + name);
+            foreach (string name in new[] { "Utterances", "Unresolved", "Content", "EvidenceIds" })
+                if (!root.TryGetProperty(name, out var value) ||
+                    value.ValueKind != System.Text.Json.JsonValueKind.Array)
+                    throw new ArgumentException("RESPONSE_ARRAY_REQUIRED: " + name);
+            if (!string.Equals(root.GetProperty("MessageId").GetString(), args[2], StringComparison.Ordinal))
+                throw new ArgumentException("RESPONSE_MESSAGE_MISMATCH");
+            output.WriteLine("RESPONSE_SCHEMA=PASS");
+            output.WriteLine("RESPONSE_CORRELATION=PASS");
+            output.WriteLine("RESPONSE_STATUS_JSON=" + root.GetProperty("Status").GetRawText().Replace("\r", "").Replace("\n", ""));
+            output.WriteLine("RESPONSE_ACTION_JSON=" + root.GetProperty("Action").GetRawText().Replace("\r", "").Replace("\n", ""));
+            output.WriteLine("RESPONSE_UNRESOLVED=" + root.GetProperty("Unresolved").GetArrayLength());
+            output.WriteLine("SEMANTIC_QUALIFICATION=NOT_PERFORMED");
+            return 0;
+        }
+
         if (args.Length == 2 && args[1] == "selftest")
         {
             var selfEvaluator = new Evaluator(new Criterion[]
