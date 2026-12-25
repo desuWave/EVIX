@@ -4309,6 +4309,41 @@ internal static class CommandEngine
 
     private static int CompareBatches(string[] args, TextWriter output)
     {
+        if (args.Length == 2 && args[1] == "selftest")
+        {
+            var evaluator = new Evaluator(new Criterion[]
+            {
+                new("A", 3, 2, x => x[0]),
+                new("B", 1, 4, x => x[1])
+            }, x => x.Length == 2 && x[0] >= 0 && x[1] >= 0);
+            void Check(bool condition, string name)
+            {
+                output.WriteLine(name + "=" + (condition ? "PASS" : "FAIL"));
+                if (!condition)
+                    throw new InvalidOperationException(name);
+            }
+            Check(evaluator.Score(new double[] { 2, 4 }) == 1,
+                "WEIGHTED_NORMALIZATION");
+            Check(evaluator.Score(new double[] { 0, 4 }) == 0.25 &&
+                evaluator.Score(new double[] { 2, 0 }) == 0.75,
+                "WEIGHTED_PRIORITY");
+            Check(double.IsPositiveInfinity(evaluator.Score(new double[] { -1, 0 })),
+                "ADMISSIBILITY");
+            var result = new Optimizer().Run(new double[] { 2, 4 },
+                evaluator, 1, 0.75, 16);
+            Check(result.Score == 0 && result.State.SequenceEqual(new double[] { 0, 0 }) &&
+                result.Monotonic && result.Accepted == 6,
+                "MULTICRITERION_SEARCH");
+            var invalid = new Evaluator(new Criterion[]
+            {
+                new("Invalid", 1, 1, x => double.NaN)
+            });
+            Check(double.IsPositiveInfinity(invalid.Score(new double[] { 0 })),
+                "NONFINITE_REJECTION");
+            output.WriteLine("IO989_SELFTEST=PASS");
+            return 0;
+        }
+
         if (args.Length != 3)
             throw new ArgumentException("Usage: qualify BASELINE CANDIDATE");
 
