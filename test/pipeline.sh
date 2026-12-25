@@ -254,6 +254,37 @@ echo "=== COMPARATIVE QUALIFICATION ==="
     grep -Fx 'DECISION=WORKSPACE_CONFLICT' "$LAB/report"
     test ! -e "$LAB/reference/marker.txt"
     echo "=== CROSS-BATCH GUARDS: PASS ==="
+    compare 'exit 124' 'exit 0' IMPROVEMENT 0
+    compare 'exit 125' 'exit 0' IMPROVEMENT 0
+
+    make_batch reference 'sleep 10'
+    make_batch trial 'touch marker.txt'
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 124
+    grep -Fx 'BASELINE_REASON=TIMEOUT' "$LAB/report"
+    grep -Fx 'DECISION=INFRASTRUCTURE_STOP' "$LAB/report"
+    test ! -e "$LAB/trial/marker.txt"
+    ! grep -q '^SELECTED_INDEX=' "$LAB/report"
+
+    make_batch reference 'exit 0'
+    make_batch trial 'exit 0'
+    printf '{"Directory":"%s","ProtectedFile":"%s/fixture.txt","ExpectedHash":"%s","Steps":[{"Command":"%s/nonexistent-executable","Args":[],"Seconds":5}]}\n' \
+        "$LAB/reference" "$LAB/reference" "$HASH" "$LAB" > "$LAB/reference/batch.json"
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 1
+    grep -Fx 'BASELINE_REASON=INFRASTRUCTURE' "$LAB/report"
+    grep -Fx 'DECISION=INFRASTRUCTURE_STOP' "$LAB/report"
+    ! grep -q '^QUALIFICATION=CANDIDATE)
+echo "=== COMPARATIVE QUALIFICATION: PASS ==="
+
+echo "=== IO-989 WEIGHTED SELFTEST ==="
+timeout 30s dotnet "$DLL" -c 'qualify selftest'
+echo "=== IO-989 WEIGHTED SELFTEST: PASS ==="
+ "$LAB/report"
+    ! grep -q '^SELECTED_INDEX=' "$LAB/report"
+    echo "=== OUTCOME CLASSIFICATION: PASS ==="
 )
 echo "=== COMPARATIVE QUALIFICATION: PASS ==="
 
