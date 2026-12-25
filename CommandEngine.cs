@@ -4345,29 +4345,56 @@ internal static class CommandEngine
             if (!File.ReadAllBytes(sequencePath).SequenceEqual(plan))
                 throw new InvalidOperationException("SEQUENCE_CHANGED");
         }
-        void CheckReceipt(string dir)
+        void CheckReceipt(string dir, string? prepared = null)
         {
-            foreach (string file in new[] { Receipt(dir), Request(dir), Response(dir), Manifest(dir) })
+            string evidencePath = prepared ?? Receipt(dir);
+            foreach (string file in new[] { evidencePath, Request(dir), Response(dir), Manifest(dir) })
                 if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidOperationException("COMPLETION_FILE_INVALID");
-            if (File.ReadAllText(Receipt(dir)) != Evidence(dir))
+            if (File.ReadAllText(evidencePath) != Evidence(dir))
                 throw new InvalidOperationException("COMPLETION_INTEGRITY_FAILURE");
             if (CompareBatches(new[] { "qualify", "message-check", dir, executable, Manifest(dir) }, TextWriter.Null) != 0)
                 throw new InvalidOperationException("COMPLETION_RESPONSE_INVALID");
         }
         int completed = 0;
+        string? pending = null;
+        string? pendingDir = null;
         bool gap = false;
         foreach (string dir in dirs)
         {
             if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
                 throw new ArgumentException("SEQUENCE_WORKSPACE_INVALID");
             bool receipt = Present(Receipt(dir)), response = Present(Response(dir));
+            var prepared = Directory.GetFileSystemEntries(dir, "completed.sha256.tmp-*");
+            if (prepared.Length != 0)
+            {
+                if (prepared.Length != 1 || receipt || !response || gap || pending != null)
+                    throw new InvalidOperationException("PREPARED_EVIDENCE_CONFLICT");
+                string suffix = Path.GetFileName(prepared[0])["completed.sha256.tmp-".Length..];
+                if (!Guid.TryParseExact(suffix, "N", out _))
+                    throw new InvalidOperationException("PREPARED_EVIDENCE_NAME");
+                CheckReceipt(dir, prepared[0]);
+                pending = prepared[0];
+                pendingDir = dir;
+                gap = true;
+                continue;
+            }
             if (receipt != response)
                 throw new InvalidOperationException("INCOMPLETE_EVIDENCE");
             if (!receipt) { gap = true; continue; }
             if (gap) throw new InvalidOperationException("NONCONTIGUOUS_COMPLETION");
             CheckReceipt(dir);
             completed++;
+        }
+        if (pending != null)
+        {
+            CheckPlan();
+            for (int j = 0; j < completed; j++) CheckReceipt(dirs[j]);
+            CheckReceipt(pendingDir!, pending);
+            File.Move(pending, Receipt(pendingDir!), false);
+            CheckReceipt(pendingDir!);
+            completed++;
+            output.WriteLine("SEQUENCE_RECOVERED=" + Path.GetFileName(pendingDir!));
         }
         output.WriteLine("SEQUENCE_SKIPPED=" + completed);
         for (int i = completed; i < dirs.Length; i++)
@@ -4386,7 +4413,6 @@ internal static class CommandEngine
                 throw new InvalidOperationException("SEQUENCE_INPUT_CHANGED");
             for (int j = 0; j < i; j++) CheckReceipt(dirs[j]);
             string temp = Receipt(dir) + ".tmp-" + Guid.NewGuid().ToString("N");
-            try
             {
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
                 {
@@ -4395,7 +4421,6 @@ internal static class CommandEngine
                 }
                 File.Move(temp, Receipt(dir), false);
             }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
             CheckReceipt(dir);
             output.WriteLine("SEQUENCE_COMPLETED=" + names[i]);
         }
