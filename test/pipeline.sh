@@ -155,3 +155,50 @@ echo "=== LOCAL BATCH REGRESSION ==="
     test ! -e "$LOGS/step-000.stdout"
 )
 echo "=== LOCAL BATCH REGRESSION: PASS ==="
+
+echo "=== COMPARATIVE QUALIFICATION ==="
+(
+    LAB=$(mktemp -d)
+    trap 'rm -rf "$LAB"' EXIT
+    DLL=$(realpath "$DLL")
+    mkdir "$LAB/reference" "$LAB/trial"
+    printf IO-989 > "$LAB/reference/fixture.txt"
+    printf IO-989 > "$LAB/trial/fixture.txt"
+    HASH=$(sha256sum "$LAB/reference/fixture.txt" | cut -d ' ' -f 1)
+
+    make_batch() {
+        DIR="$LAB/$1"
+        printf '{"Directory":"%s","ProtectedFile":"%s/fixture.txt","ExpectedHash":"%s","Steps":[{"Command":"/system/bin/sh","Args":["-c","%s"],"Seconds":5}]}\n' \
+            "$DIR" "$DIR" "$HASH" "$2" > "$DIR/batch.json"
+    }
+
+    compare() {
+        make_batch reference "$1"
+        make_batch trial "$2"
+        RC=0
+        timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+        test "$RC" -eq "$4"
+        grep -Fx "DECISION=$3" "$LAB/report"
+        if [ "$4" -ne 125 ]; then
+            grep -Fx 'AUTOMATIC_PROMOTION=NO' "$LAB/report"
+        fi
+        test "$(cat "$LAB/reference/fixture.txt")" = IO-989
+    }
+
+    compare 'exit 0' 'exit 0' KEEP_BASELINE 0
+    compare 'exit 7' 'exit 0' IMPROVEMENT 0
+    compare 'exit 0' 'exit 7' REJECT 1
+    compare 'exit 7' 'exit 7' UNQUALIFIED 1
+    compare 'exit 0' 'printf changed > fixture.txt' INTEGRITY_STOP 125
+    printf IO-989 > "$LAB/trial/fixture.txt"
+
+    make_batch reference 'printf changed > fixture.txt'
+    make_batch trial 'touch marker.txt'
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 125
+    grep -Fx 'DECISION=INTEGRITY_STOP' "$LAB/report"
+    test ! -e "$LAB/trial/marker.txt"
+    echo "PASS: reference integrity stops candidate"
+)
+echo "=== COMPARATIVE QUALIFICATION: PASS ==="
