@@ -181,6 +181,24 @@ echo "=== COMPARATIVE QUALIFICATION ==="
         grep -Fx "DECISION=$3" "$LAB/report"
         if [ "$4" -ne 125 ]; then
             grep -Fx 'AUTOMATIC_PROMOTION=NO' "$LAB/report"
+            grep -Fx 'MONOTONIC=True' "$LAB/report"
+            grep -Fx 'STOP_REASON=RESOLUTION_LIMIT' "$LAB/report"
+            if [ "$3" = IMPROVEMENT ]; then
+                grep -Fx 'SELECTED_INDEX=1' "$LAB/report"
+                grep -Fx 'INITIAL_LOSS=1' "$LAB/report"
+                grep -Fx 'FINAL_LOSS=0' "$LAB/report"
+                grep -Fx 'ACCEPTED=1' "$LAB/report"
+                grep -Fx 'REJECTED=3' "$LAB/report"
+                grep -Fx 'ITERATIONS=2' "$LAB/report"
+            else
+                grep -Fx 'SELECTED_INDEX=0' "$LAB/report"
+                grep -Fx 'ACCEPTED=0' "$LAB/report"
+                grep -Fx 'REJECTED=2' "$LAB/report"
+                grep -Fx 'ITERATIONS=1' "$LAB/report"
+                INITIAL=$(grep '^INITIAL_LOSS=' "$LAB/report" | cut -d = -f 2)
+                grep -Fx "FINAL_LOSS=$INITIAL" "$LAB/report"
+            fi
+            grep -Fx 'STRATEGY_CHANGES=1' "$LAB/report"
         fi
         test "$(cat "$LAB/reference/fixture.txt")" = IO-989
     }
