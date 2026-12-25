@@ -4199,6 +4199,56 @@ internal static class CommandEngine
         return result;
     }
 
+    private static double[] OptimizeQualification(
+        double[] initial, Func<double[], double> score,
+        double initialStep, double resolution, int maxIterations)
+    {
+        double[] best = (double[])initial.Clone();
+        double bestScore = score(best);
+        if (!double.IsFinite(bestScore))
+            throw new ArgumentException("Initial reference is invalid.");
+
+        double step = initialStep;
+        double[] candidate = (double[])best.Clone();
+
+        for (int i = 0; i < maxIterations; i++)
+        {
+            int winnerDimension = -1;
+            double winnerValue = 0;
+            double winnerScore = bestScore;
+
+            for (int dimension = 0; dimension < best.Length; dimension++)
+            {
+                for (int direction = -1; direction <= 1; direction += 2)
+                {
+                    candidate[dimension] = best[dimension] + direction * step;
+                    double value = score(candidate);
+                    if (double.IsFinite(value) && value < winnerScore)
+                    {
+                        winnerDimension = dimension;
+                        winnerValue = candidate[dimension];
+                        winnerScore = value;
+                    }
+                    candidate[dimension] = best[dimension];
+                }
+            }
+
+            if (winnerDimension >= 0)
+            {
+                best[winnerDimension] = winnerValue;
+                candidate[winnerDimension] = winnerValue;
+                bestScore = winnerScore;
+            }
+            else
+            {
+                step /= 2;
+                if (step < resolution)
+                    break;
+            }
+        }
+        return best;
+    }
+
     private static int CompareBatches(string[] args, TextWriter output)
     {
         if (args.Length != 3)
@@ -4233,7 +4283,14 @@ internal static class CommandEngine
 
         int initialLoss = reference == 0 ? 0 : 1;
         int candidateLoss = trial == 0 ? 0 : 1;
-        bool improved = candidateLoss < initialLoss;
+        double[] selected = OptimizeQualification(
+            new double[] { 0 },
+            state => state.Length != 1 ? double.PositiveInfinity :
+                state[0] == 0 ? initialLoss :
+                state[0] == 1 ? candidateLoss : double.PositiveInfinity,
+            1, 0.75, 8);
+        bool improved = selected[0] == 1;
+        output.WriteLine($"SELECTED_INDEX={selected[0]}");
         output.WriteLine($"INITIAL_LOSS={initialLoss}");
         output.WriteLine($"CANDIDATE_LOSS={candidateLoss}");
         output.WriteLine($"FINAL_LOSS={Math.Min(initialLoss, candidateLoss)}");
