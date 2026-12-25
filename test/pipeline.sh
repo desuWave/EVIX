@@ -285,3 +285,32 @@ echo "=== COMPARATIVE QUALIFICATION: PASS ==="
 echo "=== IO-989 WEIGHTED SELFTEST ==="
 timeout 30s dotnet "$DLL" -c 'qualify selftest'
 echo "=== IO-989 WEIGHTED SELFTEST: PASS ==="
+
+echo "=== EVINOLA RESPONSE CONTRACT ==="
+(
+    LAB=$(mktemp -d)
+    trap 'rm -rf "$LAB"' EXIT
+    DLL=$(realpath "$DLL")
+    cat > "$LAB/response.json" <<'EOF'
+{"MessageId":"test-005","Status":"UNRESOLVED_MESSAGE","Action":"REQUEST_CLARIFICATION","Utterances":[],"Unresolved":[{}],"Content":[],"EvidenceIds":[]}
+EOF
+    dotnet "$DLL" -c "qualify response test-005 '$LAB/response.json'" > "$LAB/report"
+    grep -Fx 'RESPONSE_SCHEMA=PASS' "$LAB/report"
+    grep -Fx 'RESPONSE_CORRELATION=PASS' "$LAB/report"
+    grep -Fx 'RESPONSE_UNRESOLVED=1' "$LAB/report"
+    grep -Fx 'SEMANTIC_QUALIFICATION=NOT_PERFORMED' "$LAB/report"
+    reject_response() {
+        if dotnet "$DLL" -c "qualify response '$1' '$2'" > "$LAB/report" 2>&1; then
+            echo "INVALID_RESPONSE_ACCEPTED"
+            exit 1
+        fi
+        if grep -q '^RESPONSE_SCHEMA=PASS' "$LAB/report"; then exit 1; fi
+    }
+    reject_response wrong-id "$LAB/response.json"
+    for JSON in         '{}'         '[]'         '{"MessageId":"test-005","Status":1,"Action":"A","Utterances":[],"Unresolved":[],"Content":[],"EvidenceIds":[]}'         '{"MessageId":"test-005","Status":"S","Action":"A","Utterances":[],"Unresolved":null,"Content":[],"EvidenceIds":[]}'         '{"MessageId":"test-005","MessageId":"test-005","Status":"S","Action":"A","Utterances":[],"Unresolved":[],"Content":[],"EvidenceIds":[]}'         '{"MessageId":"test-005","Status":" ","Action":"A","Utterances":[],"Unresolved":[],"Content":[],"EvidenceIds":[]}'         '{'
+    do
+        printf '%s\n' "$JSON" > "$LAB/invalid.json"
+        reject_response test-005 "$LAB/invalid.json"
+    done
+)
+echo "=== EVINOLA RESPONSE CONTRACT: PASS ==="
