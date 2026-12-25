@@ -4314,9 +4314,103 @@ internal static class CommandEngine
         }
     }
 
+    private static int RunMessageSequence(string sequencePath, string executable, TextWriter output)
+    {
+        sequencePath = Path.GetFullPath(sequencePath);
+        executable = Path.GetFullPath(executable);
+        string parent = Path.GetDirectoryName(sequencePath)!;
+        using var guard = new FileStream(sequencePath + ".lock", FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None);
+        byte[] plan = File.ReadAllBytes(sequencePath);
+        string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        string HashFile(string path) => Digest(File.ReadAllBytes(path));
+        bool Present(string path) => File.Exists(path) || Directory.Exists(path) ||
+            new FileInfo(path).LinkTarget is not null;
+        string[] names = System.Text.Json.JsonSerializer.Deserialize<string[]>(plan)
+            ?? throw new ArgumentException("SEQUENCE_REQUIRED");
+        if (names.Length == 0 || names.Length > 1024 ||
+            names.Any(n => string.IsNullOrEmpty(n) ||
+                !n.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-' || ch == '_')) ||
+            names.Distinct(StringComparer.Ordinal).Count() != names.Length)
+            throw new ArgumentException("SEQUENCE_INVALID");
+        string[] dirs = names.Select(n => Path.Combine(parent, n)).ToArray();
+        string Receipt(string dir) => Path.Combine(dir, "completed.sha256");
+        string Request(string dir) => Path.Combine(dir, "request.json");
+        string Response(string dir) => Path.Combine(dir, "engineering-response.json");
+        string Manifest(string dir) => Path.Combine(dir, "adapter.sha256");
+        string Evidence(string dir) => string.Join("\n", Digest(plan), Path.GetFileName(dir),
+            HashFile(Request(dir)), HashFile(Response(dir)), HashFile(Manifest(dir))) + "\n";
+        void CheckPlan()
+        {
+            if (!File.ReadAllBytes(sequencePath).SequenceEqual(plan))
+                throw new InvalidOperationException("SEQUENCE_CHANGED");
+        }
+        void CheckReceipt(string dir)
+        {
+            foreach (string file in new[] { Receipt(dir), Request(dir), Response(dir), Manifest(dir) })
+                if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("COMPLETION_FILE_INVALID");
+            if (File.ReadAllText(Receipt(dir)) != Evidence(dir))
+                throw new InvalidOperationException("COMPLETION_INTEGRITY_FAILURE");
+            if (CompareBatches(new[] { "qualify", "message-check", dir, executable, Manifest(dir) }, TextWriter.Null) != 0)
+                throw new InvalidOperationException("COMPLETION_RESPONSE_INVALID");
+        }
+        int completed = 0;
+        bool gap = false;
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("SEQUENCE_WORKSPACE_INVALID");
+            bool receipt = Present(Receipt(dir)), response = Present(Response(dir));
+            if (receipt != response)
+                throw new InvalidOperationException("INCOMPLETE_EVIDENCE");
+            if (!receipt) { gap = true; continue; }
+            if (gap) throw new InvalidOperationException("NONCONTIGUOUS_COMPLETION");
+            CheckReceipt(dir);
+            completed++;
+        }
+        output.WriteLine("SEQUENCE_SKIPPED=" + completed);
+        for (int i = completed; i < dirs.Length; i++)
+        {
+            CheckPlan();
+            for (int j = 0; j < i; j++) CheckReceipt(dirs[j]);
+            string dir = dirs[i];
+            if (Present(Receipt(dir)) || Present(Response(dir)))
+                throw new InvalidOperationException("SEQUENCE_UNEXPECTED_EVIDENCE");
+            string requestHash = HashFile(Request(dir));
+            string manifestHash = HashFile(Manifest(dir));
+            int code = CompareBatches(new[] { "qualify", "message", dir, executable, Manifest(dir) }, output);
+            if (code != 0) return code;
+            CheckPlan();
+            if (requestHash != HashFile(Request(dir)) || manifestHash != HashFile(Manifest(dir)))
+                throw new InvalidOperationException("SEQUENCE_INPUT_CHANGED");
+            for (int j = 0; j < i; j++) CheckReceipt(dirs[j]);
+            string temp = Receipt(dir) + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+                {
+                    stream.Write(System.Text.Encoding.UTF8.GetBytes(Evidence(dir)));
+                    stream.Flush(true);
+                }
+                File.Move(temp, Receipt(dir), false);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+            CheckReceipt(dir);
+            output.WriteLine("SEQUENCE_COMPLETED=" + names[i]);
+        }
+        CheckPlan();
+        foreach (string dir in dirs) CheckReceipt(dir);
+        output.WriteLine("SEQUENCE_RESULT=PASS");
+        return 0;
+    }
+
     private static int CompareBatches(string[] args, TextWriter output)
     {
-        if (args.Length == 5 && args[1] == "message")
+        if (args.Length == 4 && args[1] == "sequence")
+            return RunMessageSequence(args[2], args[3], output);
+
+        if (args.Length == 5 && (args[1] == "message" || args[1] == "message-check"))
         {
             string directory = Path.GetFullPath(args[2]);
             string executable = Path.GetFullPath(args[3]);
@@ -4377,6 +4471,8 @@ internal static class CommandEngine
                     string.IsNullOrWhiteSpace(value.GetString())))
                 throw new ArgumentException("REQUEST_CONTRACT_MISMATCH");
             string id = root.GetProperty("Id").GetString()!;
+            if (args[1] == "message-check")
+                return CompareBatches(new[] { "qualify", "response", id, response }, output);
             string adapter = Path.Combine(directory, "bin", "Release", "net8.0", "Dispatch.dll");
             if (!File.Exists(adapter) || !File.Exists(executable))
                 throw new ArgumentException("ADAPTER_EXECUTABLE_REQUIRED");
