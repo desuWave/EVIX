@@ -4199,54 +4199,112 @@ internal static class CommandEngine
         return result;
     }
 
-    private static double[] OptimizeQualification(
-        double[] initial, Func<double[], double> score,
-        double initialStep, double resolution, int maxIterations)
+    private sealed record Criterion(
+        string Name, double Weight, double Scale,
+        Func<ReadOnlySpan<double>, double> Measure);
+
+    private sealed class Evaluator
     {
-        double[] best = (double[])initial.Clone();
-        double bestScore = score(best);
-        if (!double.IsFinite(bestScore))
-            throw new ArgumentException("Initial reference is invalid.");
+        private readonly Criterion[] criteria;
+        private readonly double totalWeight;
+        private readonly Func<ReadOnlySpan<double>, bool>? admissible;
 
-        double step = initialStep;
-        double[] candidate = (double[])best.Clone();
-
-        for (int i = 0; i < maxIterations; i++)
+        public Evaluator(Criterion[] criteria,
+            Func<ReadOnlySpan<double>, bool>? admissible = null)
         {
-            int winnerDimension = -1;
-            double winnerValue = 0;
-            double winnerScore = bestScore;
+            if (criteria.Length == 0 || criteria.Any(c =>
+                !double.IsFinite(c.Weight) || !double.IsFinite(c.Scale) ||
+                c.Weight <= 0 || c.Scale <= 0))
+                throw new ArgumentException("Invalid criteria.");
+            this.criteria = criteria.ToArray();
+            this.admissible = admissible;
+            totalWeight = this.criteria.Sum(c => c.Weight);
+            if (!double.IsFinite(totalWeight))
+                throw new ArgumentException("Invalid total weight.");
+        }
 
-            for (int dimension = 0; dimension < best.Length; dimension++)
+        public double Score(ReadOnlySpan<double> state)
+        {
+            if (admissible is not null && !admissible(state))
+                return double.PositiveInfinity;
+            double score = 0;
+            foreach (var c in criteria)
             {
-                for (int direction = -1; direction <= 1; direction += 2)
+                double raw = c.Measure(state);
+                if (!double.IsFinite(raw) || raw < 0)
+                    return double.PositiveInfinity;
+                score += (raw / c.Scale) * (c.Weight / totalWeight);
+            }
+            return score;
+        }
+    }
+
+    private sealed record Result(
+        double[] State, double InitialScore, double Score,
+        int Iterations, int Accepted, int Rejected,
+        int StrategyChanges, string StopReason, bool Monotonic);
+
+    private sealed class Optimizer
+    {
+        public Result Run(double[] initial, Evaluator evaluator,
+            double initialStep, double resolution, int maxIterations)
+        {
+            double[] best = (double[])initial.Clone();
+            double initialScore = evaluator.Score(best);
+            if (!double.IsFinite(initialScore))
+                throw new ArgumentException("Initial reference is invalid.", nameof(initial));
+            double bestScore = initialScore;
+            double step = initialStep;
+            double[] candidate = (double[])best.Clone();
+            int accepted = 0, rejected = 0, changes = 0, iterations = 0;
+            bool monotonic = true;
+            string stop = "ITERATION_LIMIT";
+            for (int i = 1; i <= maxIterations; i++)
+            {
+                iterations = i;
+                int winnerDimension = -1;
+                double winnerValue = 0;
+                double winnerScore = bestScore;
+                for (int dimension = 0; dimension < best.Length; dimension++)
                 {
-                    candidate[dimension] = best[dimension] + direction * step;
-                    double value = score(candidate);
-                    if (double.IsFinite(value) && value < winnerScore)
+                    for (int direction = -1; direction <= 1; direction += 2)
                     {
-                        winnerDimension = dimension;
-                        winnerValue = candidate[dimension];
-                        winnerScore = value;
+                        candidate[dimension] = best[dimension] + direction * step;
+                        double score = evaluator.Score(candidate);
+                        if (double.IsFinite(score) && score < winnerScore)
+                        {
+                            winnerDimension = dimension;
+                            winnerValue = candidate[dimension];
+                            winnerScore = score;
+                        }
+                        candidate[dimension] = best[dimension];
                     }
-                    candidate[dimension] = best[dimension];
+                }
+                int count = best.Length * 2;
+                if (winnerDimension >= 0)
+                {
+                    monotonic &= winnerScore < bestScore;
+                    best[winnerDimension] = winnerValue;
+                    candidate[winnerDimension] = winnerValue;
+                    bestScore = winnerScore;
+                    accepted++;
+                    rejected += count - 1;
+                }
+                else
+                {
+                    rejected += count;
+                    changes++;
+                    step /= 2;
+                    if (step < resolution)
+                    {
+                        stop = "RESOLUTION_LIMIT";
+                        break;
+                    }
                 }
             }
-
-            if (winnerDimension >= 0)
-            {
-                best[winnerDimension] = winnerValue;
-                candidate[winnerDimension] = winnerValue;
-                bestScore = winnerScore;
-            }
-            else
-            {
-                step /= 2;
-                if (step < resolution)
-                    break;
-            }
+            return new Result(best, initialScore, bestScore, iterations,
+                accepted, rejected, changes, stop, monotonic);
         }
-        return best;
     }
 
     private static int CompareBatches(string[] args, TextWriter output)
@@ -4283,17 +4341,23 @@ internal static class CommandEngine
 
         int initialLoss = reference == 0 ? 0 : 1;
         int candidateLoss = trial == 0 ? 0 : 1;
-        double[] selected = OptimizeQualification(
-            new double[] { 0 },
-            state => state.Length != 1 ? double.PositiveInfinity :
-                state[0] == 0 ? initialLoss :
-                state[0] == 1 ? candidateLoss : double.PositiveInfinity,
-            1, 0.75, 8);
-        bool improved = selected[0] == 1;
-        output.WriteLine($"SELECTED_INDEX={selected[0]}");
+        var evaluator = new Evaluator(
+            new Criterion[] { new("DispatchFailure", 1, 1,
+                state => state[0] == 0 ? initialLoss : candidateLoss) },
+            state => state.Length == 1 && (state[0] == 0 || state[0] == 1));
+        var result = new Optimizer().Run(new double[] { 0 },
+            evaluator, 1, 0.75, 8);
+        bool improved = result.State[0] == 1;
+        output.WriteLine($"SELECTED_INDEX={result.State[0]}");
+        output.WriteLine($"ACCEPTED={result.Accepted}");
+        output.WriteLine($"REJECTED={result.Rejected}");
+        output.WriteLine($"ITERATIONS={result.Iterations}");
+        output.WriteLine($"STRATEGY_CHANGES={result.StrategyChanges}");
+        output.WriteLine($"MONOTONIC={result.Monotonic}");
+        output.WriteLine($"STOP_REASON={result.StopReason}");
         output.WriteLine($"INITIAL_LOSS={initialLoss}");
         output.WriteLine($"CANDIDATE_LOSS={candidateLoss}");
-        output.WriteLine($"FINAL_LOSS={Math.Min(initialLoss, candidateLoss)}");
+        output.WriteLine($"FINAL_LOSS={result.Score}");
         output.WriteLine("DECISION=" + (improved ? "IMPROVEMENT" :
             candidateLoss > initialLoss ? "REJECT" :
             initialLoss == 0 ? "KEEP_BASELINE" : "UNQUALIFIED"));
