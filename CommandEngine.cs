@@ -4391,10 +4391,10 @@ internal static class CommandEngine
             using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write))
                 System.Text.Json.JsonSerializer.Serialize(stream, batch);
             output.WriteLine("DISPATCH_MANIFEST=" + manifest);
-            int result;
+            int messageResult;
             try
             {
-                result = CompareBatches(new[] { "qualify", "dispatch", manifest, id, response }, output);
+                messageResult = CompareBatches(new[] { "qualify", "dispatch", manifest, id, response }, output);
             }
             finally
             {
@@ -4402,8 +4402,8 @@ internal static class CommandEngine
                     throw new InvalidOperationException("ADAPTER_INTEGRITY_POSTCHECK");
             }
             output.WriteLine("ADAPTER_INTEGRITY=PASS");
-            output.WriteLine("MESSAGE_RESULT=" + (result == 0 ? "CORRELATED" : "NOT_QUALIFIED"));
-            return result;
+            output.WriteLine("MESSAGE_RESULT=" + (messageResult == 0 ? "CORRELATED" : "NOT_QUALIFIED"));
+            return messageResult;
         }
 
         if (args.Length == 5 && args[1] == "dispatch")
