@@ -4102,6 +4102,103 @@ internal static class CommandEngine
                     "Invalid space command.");
         }
     }
+    // Local, explicitly invoked trusted batches only.
+    private static int RunBatch(string[] args, TextWriter output)
+    {
+        if (args.Length != 2)
+            throw new ArgumentException("Usage: batch FILE");
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            File.ReadAllText(args[1]));
+        var batch = document.RootElement;
+        string directory = Path.GetFullPath(
+            batch.GetProperty("Directory").GetString()!);
+        string protectedFile = Path.GetFullPath(
+            batch.GetProperty("ProtectedFile").GetString()!);
+        string expected = batch.GetProperty("ExpectedHash").GetString()!;
+        var steps = batch.GetProperty("Steps").EnumerateArray()
+            .Select(step => (
+                Command: step.GetProperty("Command").GetString()!,
+                Args: step.GetProperty("Args").EnumerateArray()
+                    .Select(x => x.GetString()!).ToArray(),
+                Seconds: step.GetProperty("Seconds").GetInt32()))
+            .ToArray();
+
+        if (steps.Length == 0 || expected.Length != 64 ||
+            !expected.All(Uri.IsHexDigit) ||
+            steps.Any(x => string.IsNullOrWhiteSpace(x.Command) ||
+                x.Args.Any(a => a is null) ||
+                x.Seconds <= 0 || x.Seconds > 3600))
+            throw new ArgumentException("INVALID_BATCH");
+
+        string Hash()
+        {
+            using var stream = File.OpenRead(protectedFile);
+            return Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(stream));
+        }
+
+        string logs = Path.Combine(directory,
+            "batch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(logs);
+        output.WriteLine("BATCH_LOGS=" + logs);
+        int result = 0;
+        int executed = 0;
+        foreach (var step in steps)
+        {
+            if (!string.Equals(Hash(), expected,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                result = 125;
+                break;
+            }
+
+            var start = new ProcessStartInfo(step.Command)
+            {
+                WorkingDirectory = directory,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (string argument in step.Args)
+                start.ArgumentList.Add(argument);
+
+            string log = Path.Combine(logs, $"step-{executed:D3}");
+            using var stdout = File.Create(log + ".stdout");
+            using var stderr = File.Create(log + ".stderr");
+            using var process = Process.Start(start)
+                ?? throw new InvalidOperationException("START_FAILED");
+            executed++;
+            process.StandardInput.Close();
+            var read = process.StandardOutput.BaseStream.CopyToAsync(stdout);
+            var error = process.StandardError.BaseStream.CopyToAsync(stderr);
+            bool finished = process.WaitForExit(checked(step.Seconds * 1000));
+            if (!finished)
+            {
+                if (!process.HasExited)
+                    process.Kill(true);
+                if (!process.WaitForExit(5000))
+                    throw new TimeoutException("PROCESS_STOP_FAILED");
+            }
+
+            if (!Task.WaitAll(new[] { read, error }, 5000))
+                throw new TimeoutException("LOG_DRAIN_FAILED");
+
+            result = !string.Equals(Hash(), expected,
+                StringComparison.OrdinalIgnoreCase)
+                ? 125 : finished ? process.ExitCode : 124;
+            if (result != 0)
+                break;
+        }
+
+        output.WriteLine($"BATCH_STEPS={steps.Length}");
+        output.WriteLine($"BATCH_EXECUTED={executed}");
+        output.WriteLine($"BATCH_EXIT={result}");
+        output.WriteLine($"BATCH_RESULT={(result == 0 ? "PASS" : "FAIL")}");
+        return result;
+    }
+
     private static int Dispatch(
         string[] args, string? input, TextWriter output)
     {
@@ -4119,7 +4216,7 @@ internal static class CommandEngine
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
                         "tsnew tslist tssend tsread tsresize tswait tsclose " +
                         "screen screenprobe tsscreen tscell " +
-                        "tstype tskey tsbytes epkg runtime space script ecp evix-clipboard-set");
+                        "tstype tskey tsbytes epkg runtime space script ecp evix-clipboard-set batch");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
 
@@ -4173,6 +4270,9 @@ internal static class CommandEngine
 
                 case "script":
                     return Script(args, output);
+
+                case "batch":
+                    return RunBatch(args, output);
 
                 case "runtime":
                     return RuntimeInventory.Execute(
