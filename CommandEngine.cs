@@ -4311,7 +4311,7 @@ internal static class CommandEngine
     {
         if (args.Length == 2 && args[1] == "selftest")
         {
-            var evaluator = new Evaluator(new Criterion[]
+            var selfEvaluator = new Evaluator(new Criterion[]
             {
                 new("A", 3, 2, x => x[0]),
                 new("B", 1, 4, x => x[1])
@@ -4322,17 +4322,17 @@ internal static class CommandEngine
                 if (!condition)
                     throw new InvalidOperationException(name);
             }
-            Check(evaluator.Score(new double[] { 2, 4 }) == 1,
+            Check(selfEvaluator.Score(new double[] { 2, 4 }) == 1,
                 "WEIGHTED_NORMALIZATION");
-            Check(evaluator.Score(new double[] { 0, 4 }) == 0.25 &&
-                evaluator.Score(new double[] { 2, 0 }) == 0.75,
+            Check(selfEvaluator.Score(new double[] { 0, 4 }) == 0.25 &&
+                selfEvaluator.Score(new double[] { 2, 0 }) == 0.75,
                 "WEIGHTED_PRIORITY");
-            Check(double.IsPositiveInfinity(evaluator.Score(new double[] { -1, 0 })),
+            Check(double.IsPositiveInfinity(selfEvaluator.Score(new double[] { -1, 0 })),
                 "ADMISSIBILITY");
-            var result = new Optimizer().Run(new double[] { 2, 4 },
-                evaluator, 1, 0.75, 16);
-            Check(result.Score == 0 && result.State.SequenceEqual(new double[] { 0, 0 }) &&
-                result.Monotonic && result.Accepted == 6,
+            var selfResult = new Optimizer().Run(new double[] { 2, 4 },
+                selfEvaluator, 1, 0.75, 16);
+            Check(selfResult.Score == 0 && selfResult.State.SequenceEqual(new double[] { 0, 0 }) &&
+                selfResult.Monotonic && selfResult.Accepted == 6,
                 "MULTICRITERION_SEARCH");
             var invalid = new Evaluator(new Criterion[]
             {
