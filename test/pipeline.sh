@@ -314,3 +314,45 @@ EOF
     done
 )
 echo "=== EVINOLA RESPONSE CONTRACT: PASS ==="
+
+echo "=== EVINOLA DISPATCH RESPONSE ==="
+(
+    LAB=$(mktemp -d)
+    trap 'rm -rf "$LAB"' EXIT
+    DLL=$(realpath "$DLL")
+    printf IO-989 > "$LAB/fixture.txt"
+    HASH=$(sha256sum "$LAB/fixture.txt" | cut -d ' ' -f 1)
+    cat > "$LAB/template.json" <<'EOF'
+{"MessageId":"test-005","Status":"UNRESOLVED_MESSAGE","Action":"REQUEST_CLARIFICATION","Utterances":[],"Unresolved":[],"Content":[],"EvidenceIds":[]}
+EOF
+    make_dispatch() {
+        printf '{"Directory":"%s","ProtectedFile":"%s/fixture.txt","ExpectedHash":"%s","Steps":[{"Command":"/system/bin/sh","Args":["-c","%s"],"Seconds":5}]}\n' \
+            "$LAB" "$LAB" "$HASH" "$1" > "$LAB/batch.json"
+    }
+    dispatch() {
+        dotnet "$DLL" -c "qualify dispatch '$LAB/batch.json' '$1' '$LAB/response.json'" > "$LAB/report" 2>&1
+    }
+    reject_dispatch() {
+        if dispatch "$1"; then exit 1; fi
+        if grep -q '^DISPATCH_RESPONSE=CORRELATED' "$LAB/report"; then exit 1; fi
+    }
+    make_dispatch 'cp template.json response.json'
+    dispatch test-005
+    grep -Fx 'DISPATCH_RESPONSE=CORRELATED' "$LAB/report"
+    make_dispatch 'touch marker.txt'
+    reject_dispatch test-005
+    test ! -e "$LAB/marker.txt"
+    rm "$LAB/response.json"
+    make_dispatch 'exit 0'
+    reject_dispatch test-005
+    make_dispatch 'cp template.json response.json'
+    reject_dispatch wrong-id
+    rm "$LAB/response.json"
+    make_dispatch 'cp template.json response.json; exit 7'
+    reject_dispatch test-005
+    rm "$LAB/response.json"
+    make_dispatch 'ln -s template.json response.json'
+    reject_dispatch test-005
+    test "$(cat "$LAB/fixture.txt")" = IO-989
+)
+echo "=== EVINOLA DISPATCH RESPONSE: PASS ==="
