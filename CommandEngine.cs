@@ -4316,6 +4316,46 @@ internal static class CommandEngine
 
     private static int CompareBatches(string[] args, TextWriter output)
     {
+        if (args.Length == 5 && args[1] == "message")
+        {
+            string directory = Path.GetFullPath(args[2]);
+            string executable = Path.GetFullPath(args[3]);
+            string expectedHash = args[4];
+            string request = Path.Combine(directory, "request.json");
+            string response = Path.Combine(directory, "engineering-response.json");
+            using var input = File.OpenRead(request);
+            if (input.Length > 1024 * 1024)
+                throw new ArgumentException("REQUEST_SIZE_LIMIT");
+            using var document = System.Text.Json.JsonDocument.Parse(input);
+            var root = document.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+                throw new ArgumentException("REQUEST_OBJECT_REQUIRED");
+            var fields = root.EnumerateObject().ToArray();
+            string[] required = { "Id", "Conversation", "Speaker", "Language", "Text" };
+            if (fields.Length != required.Length ||
+                fields.Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != fields.Length ||
+                required.Any(name => !root.TryGetProperty(name, out var value) ||
+                    value.ValueKind != System.Text.Json.JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(value.GetString())))
+                throw new ArgumentException("REQUEST_CONTRACT_MISMATCH");
+            string id = root.GetProperty("Id").GetString()!;
+            string adapter = Path.Combine(directory, "bin", "Release", "net8.0", "Dispatch.dll");
+            if (!File.Exists(adapter) || !File.Exists(executable))
+                throw new ArgumentException("ADAPTER_EXECUTABLE_REQUIRED");
+            string manifest = Path.Combine(directory, "dispatch-" + Guid.NewGuid().ToString("N") + ".json");
+            var batch = new
+            {
+                Directory = directory,
+                ProtectedFile = Path.Combine(directory, "memory.nle.br"),
+                ExpectedHash = expectedHash,
+                Steps = new[] { new { Command = executable, Args = new[] { adapter }, Seconds = 300 } }
+            };
+            using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write))
+                System.Text.Json.JsonSerializer.Serialize(stream, batch);
+            output.WriteLine("DISPATCH_MANIFEST=" + manifest);
+            return CompareBatches(new[] { "qualify", "dispatch", manifest, id, response }, output);
+        }
+
         if (args.Length == 5 && args[1] == "dispatch")
         {
             string manifest = Path.GetFullPath(args[2]);
