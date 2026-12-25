@@ -220,3 +220,7 @@ echo "=== COMPARATIVE QUALIFICATION ==="
     echo "PASS: reference integrity stops candidate"
 )
 echo "=== COMPARATIVE QUALIFICATION: PASS ==="
+
+echo "=== IO-989 WEIGHTED SELFTEST ==="
+timeout 30s dotnet "$DLL" -c 'qualify selftest'
+echo "=== IO-989 WEIGHTED SELFTEST: PASS ==="
