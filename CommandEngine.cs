@@ -4335,6 +4335,7 @@ internal static class CommandEngine
             throw new ArgumentException("SEQUENCE_INVALID");
         string[] dirs = names.Select(n => Path.Combine(parent, n)).ToArray();
         string Receipt(string dir) => Path.Combine(dir, "completed.sha256");
+        string Active(string dir) => Path.Combine(dir, "execution.active");
         string Request(string dir) => Path.Combine(dir, "request.json");
         string Response(string dir) => Path.Combine(dir, "engineering-response.json");
         string Manifest(string dir) => Path.Combine(dir, "adapter.sha256");
@@ -4379,6 +4380,8 @@ internal static class CommandEngine
                 gap = true;
                 continue;
             }
+            if (Present(Active(dir)) && !receipt)
+                throw new InvalidOperationException("EXECUTION_STATE_UNCERTAIN");
             if (receipt != response)
                 throw new InvalidOperationException("INCOMPLETE_EVIDENCE");
             if (!receipt) { gap = true; continue; }
@@ -4393,6 +4396,7 @@ internal static class CommandEngine
             CheckReceipt(pendingDir!, pending);
             File.Move(pending, Receipt(pendingDir!), false);
             CheckReceipt(pendingDir!);
+            if (Present(Active(pendingDir!))) File.Delete(Active(pendingDir!));
             completed++;
             output.WriteLine("SEQUENCE_RECOVERED=" + Path.GetFileName(pendingDir!));
         }
@@ -4404,8 +4408,18 @@ internal static class CommandEngine
             string dir = dirs[i];
             if (Present(Receipt(dir)) || Present(Response(dir)))
                 throw new InvalidOperationException("SEQUENCE_UNEXPECTED_EVIDENCE");
+            if (Present(Active(dir)))
+                throw new InvalidOperationException("EXECUTION_STATE_UNCERTAIN");
+            int preflight = CompareBatches(new[] { "qualify", "message-preflight", dir, executable, Manifest(dir) }, output);
+            if (preflight != 0) return preflight;
             string requestHash = HashFile(Request(dir));
             string manifestHash = HashFile(Manifest(dir));
+            using (var intent = new FileStream(Active(dir), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                intent.Write(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", Digest(plan),
+                    names[i], requestHash, manifestHash) + "\n"));
+                intent.Flush(true);
+            }
             int code = CompareBatches(new[] { "qualify", "message", dir, executable, Manifest(dir) }, output);
             if (code != 0) return code;
             CheckPlan();
@@ -4422,6 +4436,7 @@ internal static class CommandEngine
                 File.Move(temp, Receipt(dir), false);
             }
             CheckReceipt(dir);
+            File.Delete(Active(dir));
             output.WriteLine("SEQUENCE_COMPLETED=" + names[i]);
         }
         CheckPlan();
@@ -4435,7 +4450,7 @@ internal static class CommandEngine
         if (args.Length == 4 && args[1] == "sequence")
             return RunMessageSequence(args[2], args[3], output);
 
-        if (args.Length == 5 && (args[1] == "message" || args[1] == "message-check"))
+        if (args.Length == 5 && (args[1] == "message" || args[1] == "message-check" || args[1] == "message-preflight"))
         {
             string directory = Path.GetFullPath(args[2]);
             string executable = Path.GetFullPath(args[3]);
@@ -4501,6 +4516,8 @@ internal static class CommandEngine
             string adapter = Path.Combine(directory, "bin", "Release", "net8.0", "Dispatch.dll");
             if (!File.Exists(adapter) || !File.Exists(executable))
                 throw new ArgumentException("ADAPTER_EXECUTABLE_REQUIRED");
+            if (args[1] == "message-preflight")
+                return 0;
             string manifest = Path.Combine(directory, "dispatch-" + Guid.NewGuid().ToString("N") + ".json");
             var batch = new
             {
