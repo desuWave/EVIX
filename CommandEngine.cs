@@ -4352,6 +4352,59 @@ internal static class CommandEngine
         if (baseline == candidate)
             throw new ArgumentException("DISTINCT_BATCHES_REQUIRED");
 
+        (string Directory, string File, string Hash, string ManifestHash) ReadGuard(string path)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            using var doc = System.Text.Json.JsonDocument.Parse(bytes);
+            var root = doc.RootElement;
+            return (Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.GetProperty("Directory").GetString()!)),
+                Path.GetFullPath(root.GetProperty("ProtectedFile").GetString()!),
+                root.GetProperty("ExpectedHash").GetString()!,
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)));
+        }
+
+        bool Within(string path, string directory) =>
+            path == directory || path.StartsWith(
+                Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
+                StringComparison.Ordinal);
+
+        var referenceGuard = ReadGuard(baseline);
+        var trialGuard = ReadGuard(candidate);
+        if (Within(referenceGuard.Directory, trialGuard.Directory) ||
+            Within(trialGuard.Directory, referenceGuard.Directory) ||
+            !Within(referenceGuard.File, referenceGuard.Directory) ||
+            !Within(trialGuard.File, trialGuard.Directory) ||
+            referenceGuard.File == trialGuard.File)
+        {
+            output.WriteLine("DECISION=WORKSPACE_CONFLICT");
+            return 1;
+        }
+
+        bool Matches(string path, string expected)
+        {
+            try
+            {
+                using var stream = File.OpenRead(path);
+                return string.Equals(Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(stream)),
+                    expected, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        bool GuardsIntact() =>
+            Matches(referenceGuard.File, referenceGuard.Hash) &&
+            Matches(trialGuard.File, trialGuard.Hash) &&
+            Matches(baseline, referenceGuard.ManifestHash) &&
+            Matches(candidate, trialGuard.ManifestHash);
+
+        if (!GuardsIntact())
+        {
+            output.WriteLine("DECISION=INTEGRITY_STOP");
+            return 125;
+        }
+
         int Measure(string name, string file)
         {
             output.WriteLine("QUALIFICATION=" + name);
@@ -4361,14 +4414,14 @@ internal static class CommandEngine
         }
 
         int reference = Measure("BASELINE", baseline);
-        if (reference == 125)
+        if (reference == 125 || !GuardsIntact())
         {
             output.WriteLine("DECISION=INTEGRITY_STOP");
             return 125;
         }
 
         int trial = Measure("CANDIDATE", candidate);
-        if (trial == 125)
+        if (trial == 125 || !GuardsIntact())
         {
             output.WriteLine("DECISION=INTEGRITY_STOP");
             return 125;
