@@ -4103,8 +4103,12 @@ internal static class CommandEngine
         }
     }
     // Local, explicitly invoked trusted batches only.
-    private static int RunBatch(string[] args, TextWriter output)
+    private static int RunBatch(string[] args, TextWriter output) =>
+        RunBatch(args, output, out _);
+
+    private static int RunBatch(string[] args, TextWriter output, out string reason)
     {
+        reason = "INFRASTRUCTURE";
         if (args.Length != 2)
             throw new ArgumentException("Usage: batch FILE");
 
@@ -4149,6 +4153,7 @@ internal static class CommandEngine
             if (!string.Equals(Hash(), expected,
                 StringComparison.OrdinalIgnoreCase))
             {
+                reason = "INTEGRITY";
                 result = 125;
                 break;
             }
@@ -4185,9 +4190,10 @@ internal static class CommandEngine
             if (!Task.WaitAll(new[] { read, error }, 5000))
                 throw new TimeoutException("LOG_DRAIN_FAILED");
 
-            result = !string.Equals(Hash(), expected,
-                StringComparison.OrdinalIgnoreCase)
-                ? 125 : finished ? process.ExitCode : 124;
+            bool intact = string.Equals(Hash(), expected,
+                StringComparison.OrdinalIgnoreCase);
+            reason = !intact ? "INTEGRITY" : !finished ? "TIMEOUT" : "PROCESS";
+            result = !intact ? 125 : finished ? process.ExitCode : 124;
             if (result != 0)
                 break;
         }
@@ -4195,6 +4201,7 @@ internal static class CommandEngine
         output.WriteLine($"BATCH_STEPS={steps.Length}");
         output.WriteLine($"BATCH_EXECUTED={executed}");
         output.WriteLine($"BATCH_EXIT={result}");
+        output.WriteLine($"BATCH_REASON={reason}");
         output.WriteLine($"BATCH_RESULT={(result == 0 ? "PASS" : "FAIL")}");
         return result;
     }
@@ -4405,27 +4412,53 @@ internal static class CommandEngine
             return 125;
         }
 
-        int Measure(string name, string file)
+        (int Code, string Reason) Measure(string name, string file)
         {
             output.WriteLine("QUALIFICATION=" + name);
-            int code = RunBatch(new[] { "batch", file }, output);
+            int code;
+            string reason;
+            try
+            {
+                code = RunBatch(new[] { "batch", file }, output, out reason);
+            }
+            catch (Exception ex)
+            {
+                output.WriteLine("BATCH_ERROR=" + ex.GetType().Name);
+                code = 1;
+                reason = "INFRASTRUCTURE";
+            }
             output.WriteLine($"{name}_EXIT={code}");
-            return code;
+            output.WriteLine($"{name}_REASON={reason}");
+            return (code, reason);
         }
 
-        int reference = Measure("BASELINE", baseline);
-        if (reference == 125 || !GuardsIntact())
+        int Stop((int Code, string Reason) measurement)
         {
-            output.WriteLine("DECISION=INTEGRITY_STOP");
-            return 125;
+            if (!GuardsIntact() || measurement.Reason == "INTEGRITY")
+            {
+                output.WriteLine("DECISION=INTEGRITY_STOP");
+                return 125;
+            }
+            if (measurement.Reason != "PROCESS")
+            {
+                output.WriteLine("DECISION=INFRASTRUCTURE_STOP");
+                return measurement.Reason == "TIMEOUT" ? 124 : 1;
+            }
+            return 0;
         }
 
-        int trial = Measure("CANDIDATE", candidate);
-        if (trial == 125 || !GuardsIntact())
-        {
-            output.WriteLine("DECISION=INTEGRITY_STOP");
-            return 125;
-        }
+        var referenceMeasurement = Measure("BASELINE", baseline);
+        int stopCode = Stop(referenceMeasurement);
+        if (stopCode != 0)
+            return stopCode;
+
+        var trialMeasurement = Measure("CANDIDATE", candidate);
+        stopCode = Stop(trialMeasurement);
+        if (stopCode != 0)
+            return stopCode;
+
+        int reference = referenceMeasurement.Code;
+        int trial = trialMeasurement.Code;
 
         int initialLoss = reference == 0 ? 0 : 1;
         int candidateLoss = trial == 0 ? 0 : 1;
