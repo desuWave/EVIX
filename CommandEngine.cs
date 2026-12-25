@@ -4316,6 +4316,32 @@ internal static class CommandEngine
 
     private static int CompareBatches(string[] args, TextWriter output)
     {
+        if (args.Length == 5 && args[1] == "dispatch")
+        {
+            string manifest = Path.GetFullPath(args[2]);
+            string response = Path.GetFullPath(args[4]);
+            using var batchDocument = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(manifest));
+            string directory = Path.GetFullPath(batchDocument.RootElement.GetProperty("Directory").GetString()!);
+            if (!string.Equals(Path.GetDirectoryName(response),
+                Path.TrimEndingDirectorySeparator(directory), StringComparison.Ordinal))
+                throw new ArgumentException("RESPONSE_WORKSPACE_MISMATCH");
+            if (File.Exists(response) || Directory.Exists(response) ||
+                new FileInfo(response).LinkTarget is not null)
+                throw new ArgumentException("RESPONSE_ALREADY_EXISTS");
+            int code = RunBatch(new[] { "batch", manifest }, output, out string reason);
+            if (code != 0 || reason != "PROCESS")
+            {
+                output.WriteLine("DISPATCH_RESPONSE=NOT_QUALIFIED");
+                return code == 0 ? 1 : code;
+            }
+            if (!File.Exists(response) ||
+                (File.GetAttributes(response) & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("FRESH_RESPONSE_REQUIRED");
+            int validation = CompareBatches(new[] { "qualify", "response", args[3], response }, output);
+            output.WriteLine("DISPATCH_RESPONSE=" + (validation == 0 ? "CORRELATED" : "NOT_QUALIFIED"));
+            return validation;
+        }
+
         if (args.Length == 4 && args[1] == "response")
         {
             using var stream = File.OpenRead(args[3]);
