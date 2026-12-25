@@ -4199,6 +4199,51 @@ internal static class CommandEngine
         return result;
     }
 
+    private static int CompareBatches(string[] args, TextWriter output)
+    {
+        if (args.Length != 3)
+            throw new ArgumentException("Usage: qualify BASELINE CANDIDATE");
+
+        string baseline = Path.GetFullPath(args[1]);
+        string candidate = Path.GetFullPath(args[2]);
+        if (baseline == candidate)
+            throw new ArgumentException("DISTINCT_BATCHES_REQUIRED");
+
+        int Measure(string name, string file)
+        {
+            output.WriteLine("QUALIFICATION=" + name);
+            int code = RunBatch(new[] { "batch", file }, output);
+            output.WriteLine($"{name}_EXIT={code}");
+            return code;
+        }
+
+        int reference = Measure("BASELINE", baseline);
+        if (reference == 125)
+        {
+            output.WriteLine("DECISION=INTEGRITY_STOP");
+            return 125;
+        }
+
+        int trial = Measure("CANDIDATE", candidate);
+        if (trial == 125)
+        {
+            output.WriteLine("DECISION=INTEGRITY_STOP");
+            return 125;
+        }
+
+        int initialLoss = reference == 0 ? 0 : 1;
+        int candidateLoss = trial == 0 ? 0 : 1;
+        bool improved = candidateLoss < initialLoss;
+        output.WriteLine($"INITIAL_LOSS={initialLoss}");
+        output.WriteLine($"CANDIDATE_LOSS={candidateLoss}");
+        output.WriteLine($"FINAL_LOSS={Math.Min(initialLoss, candidateLoss)}");
+        output.WriteLine("DECISION=" + (improved ? "IMPROVEMENT" :
+            candidateLoss > initialLoss ? "REJECT" :
+            initialLoss == 0 ? "KEEP_BASELINE" : "UNQUALIFIED"));
+        output.WriteLine("AUTOMATIC_PROMOTION=NO");
+        return improved || (initialLoss == 0 && candidateLoss == 0) ? 0 : 1;
+    }
+
     private static int Dispatch(
         string[] args, string? input, TextWriter output)
     {
@@ -4216,7 +4261,7 @@ internal static class CommandEngine
                         "false exit spawn jobs poll wait kill reap pty ptyrun terminal " +
                         "tsnew tslist tssend tsread tsresize tswait tsclose " +
                         "screen screenprobe tsscreen tscell " +
-                        "tstype tskey tsbytes epkg runtime space script ecp evix-clipboard-set batch");
+                        "tstype tskey tsbytes epkg runtime space script ecp evix-clipboard-set batch qualify");
                     output.WriteLine(
                         "Operators: ; && || | < > >>");
 
@@ -4273,6 +4318,9 @@ internal static class CommandEngine
 
                 case "batch":
                     return RunBatch(args, output);
+
+                case "qualify":
+                    return CompareBatches(args, output);
 
                 case "runtime":
                     return RuntimeInventory.Execute(
