@@ -4341,6 +4341,16 @@ internal static class CommandEngine
         string Manifest(string dir) => Path.Combine(dir, "adapter.sha256");
         string Evidence(string dir) => string.Join("\n", Digest(plan), Path.GetFileName(dir),
             HashFile(Request(dir)), HashFile(Response(dir)), HashFile(Manifest(dir))) + "\n";
+        string ActiveEvidence(string dir) => string.Join("\n", Digest(plan),
+            Path.GetFileName(dir), HashFile(Request(dir)), HashFile(Manifest(dir))) + "\n";
+        void CheckActive(string dir)
+        {
+            if (!Present(Active(dir))) return;
+            if (!File.Exists(Active(dir)) ||
+                (File.GetAttributes(Active(dir)) & FileAttributes.ReparsePoint) != 0 ||
+                File.ReadAllText(Active(dir)) != ActiveEvidence(dir))
+                throw new InvalidOperationException("EXECUTION_RECORD_INVALID");
+        }
         void CheckPlan()
         {
             if (!File.ReadAllBytes(sequencePath).SequenceEqual(plan))
@@ -4375,6 +4385,7 @@ internal static class CommandEngine
                 if (!Guid.TryParseExact(suffix, "N", out _))
                     throw new InvalidOperationException("PREPARED_EVIDENCE_NAME");
                 CheckReceipt(dir, prepared[0]);
+                CheckActive(dir);
                 pending = prepared[0];
                 pendingDir = dir;
                 gap = true;
@@ -4387,15 +4398,25 @@ internal static class CommandEngine
             if (!receipt) { gap = true; continue; }
             if (gap) throw new InvalidOperationException("NONCONTIGUOUS_COMPLETION");
             CheckReceipt(dir);
+            CheckActive(dir);
             completed++;
+        }
+        CheckPlan();
+        for (int j = 0; j < completed; j++)
+        {
+            CheckReceipt(dirs[j]);
+            CheckActive(dirs[j]);
+            if (Present(Active(dirs[j]))) File.Delete(Active(dirs[j]));
         }
         if (pending != null)
         {
             CheckPlan();
             for (int j = 0; j < completed; j++) CheckReceipt(dirs[j]);
             CheckReceipt(pendingDir!, pending);
+            CheckActive(pendingDir!);
             File.Move(pending, Receipt(pendingDir!), false);
             CheckReceipt(pendingDir!);
+            CheckActive(pendingDir!);
             if (Present(Active(pendingDir!))) File.Delete(Active(pendingDir!));
             completed++;
             output.WriteLine("SEQUENCE_RECOVERED=" + Path.GetFileName(pendingDir!));
@@ -4436,6 +4457,7 @@ internal static class CommandEngine
                 File.Move(temp, Receipt(dir), false);
             }
             CheckReceipt(dir);
+            CheckActive(dir);
             File.Delete(Active(dir));
             output.WriteLine("SEQUENCE_COMPLETED=" + names[i]);
         }
