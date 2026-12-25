@@ -4320,7 +4320,45 @@ internal static class CommandEngine
         {
             string directory = Path.GetFullPath(args[2]);
             string executable = Path.GetFullPath(args[3]);
-            string expectedHash = args[4];
+            string manifestPath = Path.GetFullPath(args[4]);
+            string[] artifacts = {
+                "Program.cs", "Dispatch.csproj", "EVI.NLE.Compact.dll", "memory.nle.br",
+                "bin/Release/net8.0/Dispatch.dll",
+                "bin/Release/net8.0/Dispatch.deps.json",
+                "bin/Release/net8.0/Dispatch.runtimeconfig.json"
+            };
+            byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string line in System.Text.Encoding.UTF8.GetString(manifestBytes).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string entry = line.TrimEnd('\r');
+                if (entry.Length < 67 || entry.Substring(64, 2) != "  " ||
+                    !entry[..64].All(Uri.IsHexDigit) ||
+                    !artifacts.Contains(entry[66..], StringComparer.Ordinal) ||
+                    !hashes.TryAdd(entry[66..], entry[..64]))
+                    throw new ArgumentException("ADAPTER_MANIFEST_INVALID");
+            }
+            if (hashes.Count != artifacts.Length)
+                throw new ArgumentException("ADAPTER_MANIFEST_INCOMPLETE");
+            bool Intact()
+            {
+                if (!File.ReadAllBytes(manifestPath).SequenceEqual(manifestBytes))
+                    return false;
+                foreach (string artifact in artifacts)
+                {
+                    string file = Path.Combine(directory, artifact);
+                    if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                    using var data = File.OpenRead(file);
+                    if (!string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)),
+                        hashes[artifact], StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                return true;
+            }
+            if (!Intact())
+                throw new ArgumentException("ADAPTER_INTEGRITY_PRECHECK");
+            string expectedHash = hashes["memory.nle.br"];
             string request = Path.Combine(directory, "request.json");
             string response = Path.Combine(directory, "engineering-response.json");
             using var input = File.OpenRead(request);
@@ -4353,7 +4391,19 @@ internal static class CommandEngine
             using (var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write))
                 System.Text.Json.JsonSerializer.Serialize(stream, batch);
             output.WriteLine("DISPATCH_MANIFEST=" + manifest);
-            return CompareBatches(new[] { "qualify", "dispatch", manifest, id, response }, output);
+            int result;
+            try
+            {
+                result = CompareBatches(new[] { "qualify", "dispatch", manifest, id, response }, output);
+            }
+            finally
+            {
+                if (!Intact())
+                    throw new InvalidOperationException("ADAPTER_INTEGRITY_POSTCHECK");
+            }
+            output.WriteLine("ADAPTER_INTEGRITY=PASS");
+            output.WriteLine("MESSAGE_RESULT=" + (result == 0 ? "CORRELATED" : "NOT_QUALIFIED"));
+            return result;
         }
 
         if (args.Length == 5 && args[1] == "dispatch")
