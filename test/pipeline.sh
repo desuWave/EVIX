@@ -218,6 +218,42 @@ echo "=== COMPARATIVE QUALIFICATION ==="
     grep -Fx 'DECISION=INTEGRITY_STOP' "$LAB/report"
     test ! -e "$LAB/trial/marker.txt"
     echo "PASS: reference integrity stops candidate"
+    printf IO-989 > "$LAB/reference/fixture.txt"
+    rm -f "$LAB/trial/marker.txt"
+
+    make_batch reference 'exit 0'
+    make_batch trial 'printf changed > ../reference/fixture.txt'
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 125
+    grep -Fx 'DECISION=INTEGRITY_STOP' "$LAB/report"
+    ! grep -q '^SELECTED_INDEX=' "$LAB/report"
+    printf IO-989 > "$LAB/reference/fixture.txt"
+
+    make_batch reference 'printf changed > ../trial/fixture.txt'
+    make_batch trial 'touch marker.txt'
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 125
+    grep -Fx 'DECISION=INTEGRITY_STOP' "$LAB/report"
+    test ! -e "$LAB/trial/marker.txt"
+    printf IO-989 > "$LAB/trial/fixture.txt"
+
+    make_batch reference 'exit 0'
+    make_batch trial 'printf changed > ../reference/batch.json'
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 125
+    grep -Fx 'DECISION=INTEGRITY_STOP' "$LAB/report"
+
+    make_batch reference 'touch marker.txt'
+    cp "$LAB/reference/batch.json" "$LAB/trial/batch.json"
+    RC=0
+    timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
+    test "$RC" -eq 1
+    grep -Fx 'DECISION=WORKSPACE_CONFLICT' "$LAB/report"
+    test ! -e "$LAB/reference/marker.txt"
+    echo "=== CROSS-BATCH GUARDS: PASS ==="
 )
 echo "=== COMPARATIVE QUALIFICATION: PASS ==="
 
