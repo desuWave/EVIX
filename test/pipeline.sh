@@ -110,3 +110,48 @@ sha256sum binary.input binary.output
 echo "PASS: 64 MiB concurrent binary pipeline"
 
 echo "=== PIPELINE REGRESSION: PASS ==="
+
+echo "=== LOCAL BATCH REGRESSION ==="
+(
+    LAB=$(mktemp -d)
+    trap 'rm -rf "$LAB"' EXIT
+    DLL=$(realpath "$DLL")
+    printf IO-989 > "$LAB/fixture.txt"
+    HASH=$(sha256sum "$LAB/fixture.txt" | cut -d ' ' -f 1)
+
+    batch_case() {
+        NAME="$1"
+        EXPECT="$2"
+        STEPS="$3"
+        printf '{"Directory":"%s","ProtectedFile":"%s/fixture.txt","ExpectedHash":"%s","Steps":%s}\n' \
+            "$LAB" "$LAB" "$HASH" "$STEPS" > "$LAB/$NAME.json"
+        RC=0
+        timeout 30s dotnet "$DLL" -c "batch '$LAB/$NAME.json'" > "$LAB/$NAME.report" || RC=$?
+        cat "$LAB/$NAME.report"
+        test "$RC" -eq "$EXPECT"
+        grep -Fx "BATCH_EXIT=$EXPECT" "$LAB/$NAME.report"
+        LOGS=$(grep '^BATCH_LOGS=' "$LAB/$NAME.report" | cut -d = -f 2-)
+        test -d "$LOGS"
+        echo "PASS: $NAME"
+    }
+
+    batch_case sequential 0 '[{"Command":"/system/bin/sh","Args":["-c","printf OUT; printf ERR >&2"],"Seconds":5},{"Command":"/system/bin/sh","Args":["-c","exit 0"],"Seconds":5}]'
+    test "$(cat "$LOGS/step-000.stdout")" = OUT
+    test "$(cat "$LOGS/step-000.stderr")" = ERR
+    test -f "$LOGS/step-001.stdout"
+
+    batch_case fail_fast 7 '[{"Command":"/system/bin/sh","Args":["-c","exit 7"],"Seconds":5},{"Command":"/system/bin/sh","Args":["-c","touch marker.txt"],"Seconds":5}]'
+    test ! -e "$LAB/marker.txt"
+    test ! -e "$LOGS/step-001.stdout"
+
+    batch_case timeout 124 '[{"Command":"/system/bin/sh","Args":["-c","exec sleep 10"],"Seconds":1}]'
+
+    batch_case integrity 125 '[{"Command":"/system/bin/sh","Args":["-c","printf changed > fixture.txt"],"Seconds":5},{"Command":"/system/bin/sh","Args":["-c","touch marker.txt"],"Seconds":5}]'
+    test ! -e "$LAB/marker.txt"
+    test ! -e "$LOGS/step-001.stdout"
+
+    batch_case precheck 125 '[{"Command":"/system/bin/sh","Args":["-c","touch marker.txt"],"Seconds":5}]'
+    test ! -e "$LAB/marker.txt"
+    test ! -e "$LOGS/step-000.stdout"
+)
+echo "=== LOCAL BATCH REGRESSION: PASS ==="
