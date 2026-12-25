@@ -227,7 +227,7 @@ echo "=== COMPARATIVE QUALIFICATION ==="
     timeout 30s dotnet "$DLL" -c "qualify '$LAB/reference/batch.json' '$LAB/trial/batch.json'" > "$LAB/report" || RC=$?
     test "$RC" -eq 125
     grep -Fx 'DECISION=INTEGRITY_STOP' "$LAB/report"
-    ! grep -q '^SELECTED_INDEX=' "$LAB/report"
+    if grep -q '^SELECTED_INDEX=' "$LAB/report"; then exit 1; fi
     printf IO-989 > "$LAB/reference/fixture.txt"
 
     make_batch reference 'printf changed > ../trial/fixture.txt'
@@ -265,7 +265,7 @@ echo "=== COMPARATIVE QUALIFICATION ==="
     grep -Fx 'BASELINE_REASON=TIMEOUT' "$LAB/report"
     grep -Fx 'DECISION=INFRASTRUCTURE_STOP' "$LAB/report"
     test ! -e "$LAB/trial/marker.txt"
-    ! grep -q '^SELECTED_INDEX=' "$LAB/report"
+    if grep -q '^SELECTED_INDEX=' "$LAB/report"; then exit 1; fi
 
     make_batch reference 'exit 0'
     make_batch trial 'exit 0'
@@ -276,14 +276,8 @@ echo "=== COMPARATIVE QUALIFICATION ==="
     test "$RC" -eq 1
     grep -Fx 'BASELINE_REASON=INFRASTRUCTURE' "$LAB/report"
     grep -Fx 'DECISION=INFRASTRUCTURE_STOP' "$LAB/report"
-    ! grep -q '^QUALIFICATION=CANDIDATE)
-echo "=== COMPARATIVE QUALIFICATION: PASS ==="
-
-echo "=== IO-989 WEIGHTED SELFTEST ==="
-timeout 30s dotnet "$DLL" -c 'qualify selftest'
-echo "=== IO-989 WEIGHTED SELFTEST: PASS ==="
- "$LAB/report"
-    ! grep -q '^SELECTED_INDEX=' "$LAB/report"
+    if grep -q '^QUALIFICATION=CANDIDATE$' "$LAB/report"; then exit 1; fi
+    if grep -q '^SELECTED_INDEX=' "$LAB/report"; then exit 1; fi
     echo "=== OUTCOME CLASSIFICATION: PASS ==="
 )
 echo "=== COMPARATIVE QUALIFICATION: PASS ==="
