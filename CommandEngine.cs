@@ -348,11 +348,23 @@ internal static class CommandEngine
         }
     }
 
-    // EVS v1: validate the entire file before performing any command.
+    private static bool ValidScriptDigest(string value)
+        => value.Length == 64 && value.All(Uri.IsHexDigit);
+
+    private static bool ScriptDigestMatches(byte[] bytes, string expected)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+            .Equals(expected, StringComparison.OrdinalIgnoreCase);
+
+    // EVS: validate the entire file before performing any command.
+    // A digest supplied by the invoking operator authorizes exact script bytes.
+    // Each privileged batch also binds its exact manifest bytes.
     private static int Script(string[] args, TextWriter output)
     {
-        if (args.Length != 3 || (args[1] != "verify" && args[1] != "run"))
-            throw new ArgumentException("Usage: script verify|run FILE");
+        if (args.Length is not (3 or 4) || (args[1] != "verify" && args[1] != "run"))
+            throw new ArgumentException("Usage: script verify|run FILE [SHA256]");
+        string? authorizedHash = args.Length == 4 ? args[3] : null;
+        if (authorizedHash != null && !ValidScriptDigest(authorizedHash))
+            throw new ArgumentException("EVS_AUTHORIZATION_HASH_INVALID");
 
         var body = new List<(int Line, Job Job)>();
         var cleanup = new List<(int Line, Job Job)>();
@@ -364,7 +376,15 @@ internal static class CommandEngine
             using var file = File.OpenRead(path);
             if (file.Length > 1048576)
                 throw new FormatException("Script exceeds 1 MiB.");
-            using var reader = new StreamReader(file, new UTF8Encoding(false, true), false);
+            byte[] scriptBytes = new byte[checked((int)file.Length)];
+            file.ReadExactly(scriptBytes);
+            if (file.ReadByte() != -1)
+                throw new FormatException("Script changed during read.");
+            if (authorizedHash != null &&
+                !ScriptDigestMatches(scriptBytes, authorizedHash))
+                throw new FormatException("EVS_AUTHORIZATION_HASH_MISMATCH");
+            using var reader = new StreamReader(
+                new MemoryStream(scriptBytes, false), new UTF8Encoding(false, true), false);
             string? line;
             while ((line = reader.ReadLine()) != null)
             {
@@ -391,6 +411,21 @@ internal static class CommandEngine
                     ProcessJobs.IsCommand(word) || Terminal.IsSessionCommand(word) ||
                     Clipboard.IsCommand(word))
                     throw new FormatException("Unsupported EVS command: " + word);
+                var stage = jobs[0].Stages[0];
+                if (word is "qualify" or "ptyrun")
+                    throw new FormatException("Unsupported EVS command: " + word);
+                if (word == "batch")
+                {
+                    if (authorizedHash == null)
+                        throw new FormatException("EVS_BATCH_AUTHORIZATION_REQUIRED");
+                    if (stage.Words.Count != 3 ||
+                        stage.Input != null || stage.Output != null ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(
+                            stage.Words[1], @"\A[A-Za-z0-9_./-]+\z") ||
+                        !Path.IsPathFullyQualified(stage.Words[1]) ||
+                        !ValidScriptDigest(stage.Words[2]))
+                        throw new FormatException("EVS_BATCH_LITERAL_PATH_AND_HASH_REQUIRED");
+                }
                 (final ? cleanup : body).Add((lineNumber, jobs[0]));
             }
             if (body.Count == 0) throw new FormatException("Empty script.");
@@ -408,7 +443,14 @@ internal static class CommandEngine
         {
             output.WriteLine($"SCRIPT_LINE={item.Line}");
             int result;
-            try { result = ExecuteJob(item.Job); }
+            try
+            {
+                var stage = item.Job.Stages[0];
+                result = stage.Words[0] == "batch"
+                    ? RunBatch(new[] { "batch", stage.Words[1] }, output,
+                        out _, stage.Words[2])
+                    : ExecuteJob(item.Job);
+            }
             catch (Exception ex) { output.WriteLine($"SCRIPT_ERROR={ex.Message}"); result = 2; }
             status = result;
             output.WriteLine($"SCRIPT_LINE_EXIT={result}");
@@ -4106,14 +4148,31 @@ internal static class CommandEngine
     private static int RunBatch(string[] args, TextWriter output) =>
         RunBatch(args, output, out _);
 
-    private static int RunBatch(string[] args, TextWriter output, out string reason)
+    private static int RunBatch(string[] args, TextWriter output, out string reason,
+        string? authorizedManifestHash = null)
     {
         reason = "INFRASTRUCTURE";
         if (args.Length != 2)
             throw new ArgumentException("Usage: batch FILE");
 
-        using var document = System.Text.Json.JsonDocument.Parse(
-            File.ReadAllText(args[1]));
+        string manifestText;
+        if (authorizedManifestHash == null)
+            manifestText = File.ReadAllText(args[1]);
+        else
+        {
+            using var manifest = File.OpenRead(args[1]);
+            if (manifest.Length > 1048576)
+                throw new FormatException("EVS_BATCH_MANIFEST_LIMIT");
+            byte[] bytes = new byte[checked((int)manifest.Length)];
+            manifest.ReadExactly(bytes);
+            if (manifest.ReadByte() != -1 ||
+                !ScriptDigestMatches(bytes, authorizedManifestHash))
+                throw new FormatException("EVS_BATCH_MANIFEST_HASH_MISMATCH");
+            manifestText = new UTF8Encoding(false, true).GetString(bytes);
+            if (manifestText.StartsWith('\uFEFF'))
+                manifestText = manifestText[1..];
+        }
+        using var document = System.Text.Json.JsonDocument.Parse(manifestText);
         var batch = document.RootElement;
         string directory = Path.GetFullPath(
             batch.GetProperty("Directory").GetString()!);
